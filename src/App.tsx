@@ -1,20 +1,13 @@
 import { useState } from 'react';
 import './App.css';
-import type { Team } from './types';
-
-type Mecz = {
-  gospodarz: string;
-  gosc: string;
-  goleGospodarzy: number;
-  goleGosci: number;
-};
+import type { Team, Match } from './types';
 
 function App() {
   const [tournamentId] = useState(() => crypto.randomUUID());
   const [druzyny, setDruzyny] = useState<Team[]>([]);
   const [nazwa, setNazwa] = useState('');
-  const [mecze, setMecze] = useState<Mecz[]>([]);
-
+  const [mecze, setMecze] = useState<Match[]>([]);
+  
   const [gospodarz, setGospodarz] = useState('');
   const [gosc, setGosc] = useState('');
   const [goleGospodarzy, setGoleGospodarzy] = useState('');
@@ -44,59 +37,54 @@ function App() {
   }
 
   function usunDruzyne(druzynaId: string) {
-    const usuwanaDruzyna = druzyny.find(
-      (d) => d.id === druzynaId
-    );
-  
-    if (!usuwanaDruzyna) return;
-  
-    setDruzyny(
-      druzyny.filter((d) => d.id !== druzynaId)
-    );
+    setDruzyny(druzyny.filter((d) => d.id !== druzynaId));
   
     setMecze(
       mecze.filter(
         (m) =>
-          m.gospodarz !== usuwanaDruzyna.name &&
-          m.gosc !== usuwanaDruzyna.name
+          m.homeTeamId !== druzynaId &&
+          m.awayTeamId !== druzynaId
       )
     );
   
-    if (gospodarz === usuwanaDruzyna.name) setGospodarz('');
-    if (gosc === usuwanaDruzyna.name) setGosc('');
+    if (gospodarz === druzynaId) setGospodarz('');
+    if (gosc === druzynaId) setGosc('');
   }
 
   function dodajMecz() {
     if (!gospodarz || !gosc || gospodarz === gosc) return;
     if (goleGospodarzy.trim() === '' || goleGosci.trim() === '') return;
-
+  
     const wynikGospodarzy = Number(goleGospodarzy);
     const wynikGosci = Number(goleGosci);
-
+  
     if (
       !Number.isInteger(wynikGospodarzy) ||
       !Number.isInteger(wynikGosci) ||
       wynikGospodarzy < 0 ||
       wynikGosci < 0
-    )
-      return;
-
+    ) return;
+  
     setMecze([
       ...mecze,
       {
-        gospodarz,
-        gosc,
-        goleGospodarzy: wynikGospodarzy,
-        goleGosci: wynikGosci,
+        id: crypto.randomUUID(),
+        roundId: null,
+        homeTeamId: gospodarz,
+        awayTeamId: gosc,
+        homeScore: wynikGospodarzy,
+        awayScore: wynikGosci,
+        status: 'completed',
       },
     ]);
-
+  
     setGoleGospodarzy('');
     setGoleGosci('');
   }
 
  const tabela = druzyny.map((druzyna) => {
   const statystyki = {
+    teamId: druzyna.id,
     nazwa: druzyna.name,
     mecze: 0,
     zwyciestwa: 0,
@@ -109,33 +97,36 @@ function App() {
 
   for (const mecz of mecze) {
     if (
-      mecz.gospodarz !== druzyna.name &&
-      mecz.gosc !== druzyna.name
-    ) {
-      continue;
-    }
-
+      mecz.status !== 'completed' ||
+      mecz.homeScore === null ||
+      mecz.awayScore === null
+    ) continue;
+  
+    if (
+      mecz.homeTeamId !== druzyna.id &&
+      mecz.awayTeamId !== druzyna.id
+    ) continue;
+  
     statystyki.mecze++;
-
-    if (mecz.gospodarz === druzyna.name) {
-      statystyki.goleZdobyte += mecz.goleGospodarzy;
-      statystyki.goleStracone += mecz.goleGosci;
+  
+    if (mecz.homeTeamId === druzyna.id) {
+      statystyki.goleZdobyte += mecz.homeScore;
+      statystyki.goleStracone += mecz.awayScore;
     } else {
-      statystyki.goleZdobyte += mecz.goleGosci;
-      statystyki.goleStracone += mecz.goleGospodarzy;
+      statystyki.goleZdobyte += mecz.awayScore;
+      statystyki.goleStracone += mecz.homeScore;
     }
-
-    if (mecz.goleGospodarzy === mecz.goleGosci) {
+  
+    if (mecz.homeScore === mecz.awayScore) {
       statystyki.remisy++;
       statystyki.punkty++;
     } else {
-      const wygralGospodarz =
-        mecz.goleGospodarzy > mecz.goleGosci;
-
+      const wygralGospodarz = mecz.homeScore > mecz.awayScore;
+  
       const wygralaDruzyna =
-        (mecz.gospodarz === druzyna.name && wygralGospodarz) ||
-        (mecz.gosc === druzyna.name && !wygralGospodarz);
-
+        (mecz.homeTeamId === druzyna.id && wygralGospodarz) ||
+        (mecz.awayTeamId === druzyna.id && !wygralGospodarz);
+  
       if (wygralaDruzyna) {
         statystyki.zwyciestwa++;
         statystyki.punkty += 3;
@@ -151,73 +142,93 @@ function App() {
   const roznicaBramkowa = (d: (typeof tabela)[number]) =>
     d.goleZdobyte - d.goleStracone;
 
-  function punktyHeadToHead(nazwa: string, grupa: typeof tabela) {
-    const zespoly = new Set(grupa.map((d) => d.nazwa));
-    let punkty = 0;
-
-    for (const mecz of mecze) {
-      if (!zespoly.has(mecz.gospodarz) || !zespoly.has(mecz.gosc)) continue;
-
-      if (mecz.gospodarz !== nazwa && mecz.gosc !== nazwa) {
-        continue;
+    function punktyHeadToHead(teamId: string, grupa: typeof tabela) {
+      const zespoly = new Set(grupa.map((d) => d.teamId));
+      let punkty = 0;
+    
+      for (const mecz of mecze) {
+        if (
+          mecz.status !== 'completed' ||
+          mecz.homeScore === null ||
+          mecz.awayScore === null
+        ) continue;
+    
+        if (
+          !zespoly.has(mecz.homeTeamId) ||
+          !zespoly.has(mecz.awayTeamId)
+        ) continue;
+    
+        if (mecz.homeTeamId !== teamId && mecz.awayTeamId !== teamId) {
+          continue;
+        }
+    
+        if (mecz.homeScore === mecz.awayScore) {
+          punkty++;
+        } else {
+          const wygralGospodarz = mecz.homeScore > mecz.awayScore;
+    
+          const wygralaDruzyna =
+            (mecz.homeTeamId === teamId && wygralGospodarz) ||
+            (mecz.awayTeamId === teamId && !wygralGospodarz);
+    
+          if (wygralaDruzyna) punkty += 3;
+        }
       }
-
-      if (mecz.goleGospodarzy === mecz.goleGosci) {
-        punkty += 1;
-      } else {
-        const wygralGospodarz = mecz.goleGospodarzy > mecz.goleGosci;
-
-        const wygralaDruzyna =
-          (mecz.gospodarz === nazwa && wygralGospodarz) ||
-          (mecz.gosc === nazwa && !wygralGospodarz);
-
-        if (wygralaDruzyna) punkty += 3;
-      }
+    
+      return punkty;
     }
 
-    return punkty;
-  }
-
-  function procentWygranychPrzeciwnikow(nazwa: string) {
-    const przeciwnicy = [
-      ...new Set(
-        mecze
-          .filter((m) => m.gospodarz === nazwa || m.gosc === nazwa)
-          .map((m) => (m.gospodarz === nazwa ? m.gosc : m.gospodarz))
-      ),
-    ];
-
-    if (przeciwnicy.length === 0) return 0;
-
-    const procenty = przeciwnicy.map((przeciwnik) => {
-      const meczePrzeciwnika = mecze.filter(
-        (m) =>
-          (m.gospodarz === przeciwnik || m.gosc === przeciwnik) &&
-          m.gospodarz !== nazwa &&
-          m.gosc !== nazwa
-      );
-
-      if (meczePrzeciwnika.length === 0) return 0;
-
-      let wygrane = 0;
-      let remisy = 0;
-
-      for (const m of meczePrzeciwnika) {
-        const goleA =
-          m.gospodarz === przeciwnik ? m.goleGospodarzy : m.goleGosci;
-
-        const goleB =
-          m.gospodarz === przeciwnik ? m.goleGosci : m.goleGospodarzy;
-
-        if (goleA > goleB) wygrane++;
-        else if (goleA === goleB) remisy++;
-      }
-
-      return (wygrane + remisy * 0.5) / meczePrzeciwnika.length;
-    });
-
-    return procenty.reduce((suma, p) => suma + p, 0) / procenty.length;
-  }
+    function procentWygranychPrzeciwnikow(teamId: string) {
+      const przeciwnicy = [
+        ...new Set(
+          mecze
+            .filter(
+              (m) =>
+                m.status === 'completed' &&
+                m.homeScore !== null &&
+                m.awayScore !== null &&
+                (m.homeTeamId === teamId || m.awayTeamId === teamId)
+            )
+            .map((m) =>
+              m.homeTeamId === teamId ? m.awayTeamId : m.homeTeamId
+            )
+        ),
+      ];
+    
+      if (przeciwnicy.length === 0) return 0;
+    
+      const procenty = przeciwnicy.map((przeciwnik) => {
+        const meczePrzeciwnika = mecze.filter(
+          (m) =>
+            m.status === 'completed' &&
+            m.homeScore !== null &&
+            m.awayScore !== null &&
+            (m.homeTeamId === przeciwnik || m.awayTeamId === przeciwnik) &&
+            m.homeTeamId !== teamId &&
+            m.awayTeamId !== teamId
+        );
+    
+        if (meczePrzeciwnika.length === 0) return 0;
+    
+        let wygrane = 0;
+        let remisy = 0;
+    
+        for (const m of meczePrzeciwnika) {
+          const goleA =
+            m.homeTeamId === przeciwnik ? m.homeScore! : m.awayScore!;
+    
+          const goleB =
+            m.homeTeamId === przeciwnik ? m.awayScore! : m.homeScore!;
+    
+          if (goleA > goleB) wygrane++;
+          else if (goleA === goleB) remisy++;
+        }
+    
+        return (wygrane + remisy * 0.5) / meczePrzeciwnika.length;
+      });
+    
+      return procenty.reduce((suma, p) => suma + p, 0) / procenty.length;
+    }
 
   tabela.sort((a, b) => {
     const podstawowe =
@@ -235,13 +246,14 @@ function App() {
     );
 
     const bezposrednie =
-      punktyHeadToHead(b.nazwa, grupa) - punktyHeadToHead(a.nazwa, grupa);
+    punktyHeadToHead(b.teamId, grupa) -
+    punktyHeadToHead(a.teamId, grupa)
 
     if (bezposrednie !== 0) return bezposrednie;
 
     return (
-      procentWygranychPrzeciwnikow(b.nazwa) -
-      procentWygranychPrzeciwnikow(a.nazwa)
+      procentWygranychPrzeciwnikow(b.teamId) -
+      procentWygranychPrzeciwnikow(a.teamId)
     );
   });
 
@@ -270,9 +282,9 @@ function App() {
       <select value={gospodarz} onChange={(e) => setGospodarz(e.target.value)}>
         <option value="">Wybierz gospodarza</option>
         {druzyny.map((d) => (
-          <option key={d.id} value={d.name}>
-            {d.name}
-          </option>
+          <option key={d.id} value={d.id}>
+          {d.name}
+        </option>
         ))}
       </select>{' '}
       <input
@@ -293,9 +305,9 @@ function App() {
       <select value={gosc} onChange={(e) => setGosc(e.target.value)}>
         <option value="">Wybierz gościa</option>
         {druzyny.map((d) => (
-            <option key={d.id} value={d.name}>
-              {d.name}
-            </option>
+           <option key={d.id} value={d.id}>
+           {d.name}
+         </option>
         ))}
       </select>
       <p>
@@ -306,13 +318,15 @@ function App() {
       <h2>Rozegrane mecze</h2>
       {mecze.length === 0 && <p>Brak zapisanych meczów.</p>}
       <ul>
-        {mecze.map((mecz, index) => (
-          <li key={index}>
-            {mecz.gospodarz} {mecz.goleGospodarzy}
-            {' : '}
-            {mecz.goleGosci} {mecz.gosc}
-          </li>
-        ))}
+      {mecze.map((mecz) => (
+  <li key={mecz.id}>
+    {druzyny.find((d) => d.id === mecz.homeTeamId)?.name}
+    {' '}
+    {mecz.homeScore} : {mecz.awayScore}
+    {' '}
+    {druzyny.find((d) => d.id === mecz.awayTeamId)?.name}
+  </li>
+))}
       </ul>
       <h2>Tabela ligowa</h2>
       <table>
@@ -332,7 +346,7 @@ function App() {
 
         <tbody>
           {tabela.map((druzyna, index) => (
-            <tr key={druzyna.nazwa}>
+            <tr key={druzyna.teamId}>
               <td>{index + 1}</td>
               <td>{druzyna.nazwa}</td>
               <td>{druzyna.mecze}</td>

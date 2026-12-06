@@ -52,14 +52,14 @@ export type Round = {
 }
 
 export type Match = {
-  id: string
-  roundId: string
-  homeTeamId: string
-  awayTeamId: string
-  homeScore: number | null
-  awayScore: number | null
-  status: MatchStatus
-}
+    id: string
+    roundId: string | null
+    homeTeamId: string
+    awayTeamId: string
+    homeScore: number | null
+    awayScore: number | null
+    status: MatchStatus
+  }
 
 export type GoalEvent = {
   id: string
