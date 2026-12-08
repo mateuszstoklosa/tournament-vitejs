@@ -5,30 +5,99 @@ import type {
   Match,
   Tournament,
   TeamStanding,
+  TournamentData,
 } from './types';
 
 function App() {
-  const [turniej, setTurniej] = useState<Tournament>(() => {
+  const [selectedTournamentId] = useState(() => crypto.randomUUID());
+
+  const [turnieje, setTurnieje] = useState<TournamentData[]>(() => {
     const teraz = new Date().toISOString();
-  
-    return {
-      id: crypto.randomUUID(),
-      name: 'Nowy turniej',
-      participantCount: 2,
-      playoffTeamCount: 2,
-      status: 'setup',
-      createdAt: teraz,
-      updatedAt: teraz,
-    };
+
+    return [
+      {
+        tournament: {
+          id: selectedTournamentId,
+          name: 'Nowy turniej',
+          participantCount: 2,
+          playoffTeamCount: 2,
+          status: 'setup',
+          createdAt: teraz,
+          updatedAt: teraz,
+        },
+        teams: [],
+        players: [],
+        rounds: [],
+        matches: [],
+        goals: [],
+        playoffSeeds: [],
+      },
+    ];
   });
-  const [druzyny, setDruzyny] = useState<Team[]>([]);
+
+  const aktywneDane = turnieje.find(
+    (dane) => dane.tournament.id === selectedTournamentId
+  )!;
+
+  const turniej = aktywneDane.tournament;
+  const druzyny = aktywneDane.teams;
+  const mecze = aktywneDane.matches;
+
   const [nazwa, setNazwa] = useState('');
-  const [mecze, setMecze] = useState<Match[]>([]);
-  
   const [gospodarz, setGospodarz] = useState('');
   const [gosc, setGosc] = useState('');
   const [goleGospodarzy, setGoleGospodarzy] = useState('');
   const [goleGosci, setGoleGosci] = useState('');
+
+  function aktualizujAktywnyTurniej(
+    aktualizacja: (dane: TournamentData) => TournamentData
+  ) {
+    setTurnieje((poprzednie) =>
+      poprzednie.map((dane) =>
+        dane.tournament.id === selectedTournamentId
+          ? aktualizacja(dane)
+          : dane
+      )
+    );
+  }
+
+  function setTurniej(
+    aktualizator:
+      | Tournament
+      | ((poprzedni: Tournament) => Tournament)
+  ) {
+    aktualizujAktywnyTurniej((dane) => ({
+      ...dane,
+      tournament:
+        typeof aktualizator === 'function'
+          ? aktualizator(dane.tournament)
+          : aktualizator,
+    }));
+  }
+
+  function setDruzyny(
+    aktualizator: Team[] | ((poprzednie: Team[]) => Team[])
+  ) {
+    aktualizujAktywnyTurniej((dane) => ({
+      ...dane,
+      teams:
+        typeof aktualizator === 'function'
+          ? aktualizator(dane.teams)
+          : aktualizator,
+    }));
+  }
+
+  function setMecze(
+    aktualizator: Match[] | ((poprzednie: Match[]) => Match[])
+  ) {
+    aktualizujAktywnyTurniej((dane) => ({
+      ...dane,
+      matches:
+        typeof aktualizator === 'function'
+          ? aktualizator(dane.matches)
+          : aktualizator,
+    }));
+  }
 
   function dodajDruzyne() {
     const nowaNazwa = nazwa.trim();
