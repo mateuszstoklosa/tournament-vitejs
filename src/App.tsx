@@ -6,10 +6,13 @@ import type {
   Tournament,
   TeamStanding,
   TournamentData,
+  PlayoffTeamCount,
 } from './types';
 
 function App() {
-  const [selectedTournamentId] = useState(() => crypto.randomUUID());
+  const [selectedTournamentId, setSelectedTournamentId] = useState(
+    () => crypto.randomUUID()
+  );
 
   const [turnieje, setTurnieje] = useState<TournamentData[]>(() => {
     const teraz = new Date().toISOString();
@@ -44,6 +47,15 @@ function App() {
   const mecze = aktywneDane.matches;
 
   const [nazwa, setNazwa] = useState('');
+  const [nazwaNowegoTurnieju, setNazwaNowegoTurnieju] = useState('');
+  const [liczbaDruzynNowegoTurnieju, setLiczbaDruzynNowegoTurnieju] = useState(2);
+  const [playoffNowegoTurnieju, setPlayoffNowegoTurnieju] =
+    useState<PlayoffTeamCount>(2);
+
+  const dostepneLiczbyPlayoff: PlayoffTeamCount[] = [2, 4, 8, 16, 32].filter(
+    (liczba) => liczba <= liczbaDruzynNowegoTurnieju
+  ) as PlayoffTeamCount[];
+
   const [gospodarz, setGospodarz] = useState('');
   const [gosc, setGosc] = useState('');
   const [goleGospodarzy, setGoleGospodarzy] = useState('');
@@ -99,10 +111,68 @@ function App() {
     }));
   }
 
+  function dodajTurniej() {
+    const nowaNazwa = nazwaNowegoTurnieju.trim();
+
+    if (!nowaNazwa) return;
+
+    const teraz = new Date().toISOString();
+    const nowyId = crypto.randomUUID();
+
+    const nowyTurniej: TournamentData = {
+      tournament: {
+        id: nowyId,
+        name: nowaNazwa,
+        participantCount: liczbaDruzynNowegoTurnieju,
+        playoffTeamCount: playoffNowegoTurnieju,
+        status: 'setup',
+        createdAt: teraz,
+        updatedAt: teraz,
+      },
+      teams: [],
+      players: [],
+      rounds: [],
+      matches: [],
+      goals: [],
+      playoffSeeds: [],
+    };
+
+    setTurnieje((poprzednie) => [...poprzednie, nowyTurniej]);
+    setSelectedTournamentId(nowyId);
+    setNazwaNowegoTurnieju('');
+    setNazwa('');
+    setGospodarz('');
+    setGosc('');
+    setGoleGospodarzy('');
+    setGoleGosci('');
+  }
+
+  function wybierzTurniej(id: string) {
+    setSelectedTournamentId(id);
+    setNazwa('');
+    setGospodarz('');
+    setGosc('');
+    setGoleGospodarzy('');
+    setGoleGosci('');
+  }
+
+  function zmienLiczbeDruzynNowegoTurnieju(wartosc: string) {
+    const liczba = Math.max(2, Math.min(50, Number(wartosc) || 2));
+    setLiczbaDruzynNowegoTurnieju(liczba);
+
+    if (playoffNowegoTurnieju > liczba) {
+      const dostepne = [2, 4, 8, 16, 32].filter((opcja) => opcja <= liczba);
+      setPlayoffNowegoTurnieju(
+        dostepne[dostepne.length - 1] as PlayoffTeamCount
+      );
+    }
+  }
+
   function dodajDruzyne() {
     const nowaNazwa = nazwa.trim();
   
     if (!nowaNazwa) return;
+    if (druzyny.length >= turniej.participantCount) return;
   
     if (
       druzyny.some(
@@ -356,13 +426,78 @@ function App() {
   return (
     <main>
       <h1>Menadżer turniejów</h1>
+
+      <h2>Turnieje</h2>
+      <select
+        value={selectedTournamentId}
+        onChange={(e) => wybierzTurniej(e.target.value)}
+      >
+        {turnieje.map((dane) => (
+          <option key={dane.tournament.id} value={dane.tournament.id}>
+            {dane.tournament.name}
+          </option>
+        ))}
+      </select>
+
+      <div>
+        <input
+          value={nazwaNowegoTurnieju}
+          onChange={(e) => setNazwaNowegoTurnieju(e.target.value)}
+          placeholder="Nazwa nowego turnieju"
+        />
+
+        <label>
+          Liczba drużyn (2–50):{' '}
+          <input
+            type="number"
+            min="2"
+            max="50"
+            value={liczbaDruzynNowegoTurnieju}
+            onChange={(e) => zmienLiczbeDruzynNowegoTurnieju(e.target.value)}
+          />
+        </label>
+
+        <label>
+          Liczba drużyn w playoff:{' '}
+          <select
+            value={playoffNowegoTurnieju}
+            onChange={(e) =>
+              setPlayoffNowegoTurnieju(Number(e.target.value) as PlayoffTeamCount)
+            }
+          >
+            {dostepneLiczbyPlayoff.map((liczba) => (
+              <option key={liczba} value={liczba}>
+                {liczba}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <button onClick={dodajTurniej} disabled={!nazwaNowegoTurnieju.trim()}>
+          Utwórz turniej
+        </button>
+      </div>
+
+      <p>
+        Aktywny turniej: <strong>{turniej.name}</strong>
+      </p>
+
+      <hr />
       <h2>Drużyny</h2>
+      <p>
+        Drużyny: {druzyny.length} / {turniej.participantCount}
+      </p>
       <input
         value={nazwa}
         onChange={(e) => setNazwa(e.target.value)}
         placeholder="Nazwa drużyny"
       />
-      <button onClick={dodajDruzyne}>Dodaj drużynę</button>
+      <button
+        onClick={dodajDruzyne}
+        disabled={druzyny.length >= turniej.participantCount}
+      >
+        Dodaj drużynę
+      </button>
       <ul>
       {druzyny.map((druzyna) => (
         <li key={druzyna.id}>
