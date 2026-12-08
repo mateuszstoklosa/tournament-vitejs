@@ -156,6 +156,33 @@ function App() {
     setGoleGosci('');
   }
 
+  function usunAktywnyTurniej() {
+    if (turnieje.length <= 1) return;
+
+    const potwierdzenie = window.confirm(
+      `Czy na pewno chcesz usunąć turniej "${turniej.name}"? Wszystkie drużyny, mecze i pozostałe dane tego turnieju zostaną usunięte.`
+    );
+
+    if (!potwierdzenie) return;
+
+    const pozostaleTurnieje = turnieje.filter(
+      (dane) => dane.tournament.id !== selectedTournamentId
+    );
+
+    // Zabezpieczenie: aplikacja zawsze musi mieć co najmniej jeden turniej.
+    if (pozostaleTurnieje.length === 0) return;
+
+    setTurnieje(pozostaleTurnieje);
+    setSelectedTournamentId(pozostaleTurnieje[0].tournament.id);
+
+    // Czyścimy pola formularzy po przełączeniu na inny turniej.
+    setNazwa('');
+    setGospodarz('');
+    setGosc('');
+    setGoleGospodarzy('');
+    setGoleGosci('');
+  }
+
   function zmienLiczbeDruzynNowegoTurnieju(wartosc: string) {
     const liczba = Math.max(2, Math.min(50, Number(wartosc) || 2));
     setLiczbaDruzynNowegoTurnieju(liczba);
@@ -481,6 +508,17 @@ function App() {
       <p>
         Aktywny turniej: <strong>{turniej.name}</strong>
       </p>
+      <p>
+        <button
+          onClick={usunAktywnyTurniej}
+          disabled={turnieje.length <= 1}
+        >
+          Usuń aktywny turniej
+        </button>
+      </p>
+      {turnieje.length <= 1 && (
+        <p>Nie można usunąć ostatniego turnieju.</p>
+      )}
 
       <hr />
       <h2>Drużyny</h2>
