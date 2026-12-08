@@ -84,3 +84,15 @@ export type TournamentData = {
   goals: GoalEvent[]
   playoffSeeds: PlayoffSeed[]
 }
+
+export type TeamStanding = {
+  teamId: string
+  nazwa: string
+  mecze: number
+  zwyciestwa: number
+  remisy: number
+  porazki: number
+  goleZdobyte: number
+  goleStracone: number
+  punkty: number
+}

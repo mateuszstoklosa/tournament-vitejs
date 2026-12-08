@@ -1,9 +1,26 @@
 import { useState } from 'react';
 import './App.css';
-import type { Team, Match } from './types';
+import type {
+  Team,
+  Match,
+  Tournament,
+  TeamStanding,
+} from './types';
 
 function App() {
-  const [tournamentId] = useState(() => crypto.randomUUID());
+  const [turniej, setTurniej] = useState<Tournament>(() => {
+    const teraz = new Date().toISOString();
+  
+    return {
+      id: crypto.randomUUID(),
+      name: 'Nowy turniej',
+      participantCount: 2,
+      playoffTeamCount: 2,
+      status: 'setup',
+      createdAt: teraz,
+      updatedAt: teraz,
+    };
+  });
   const [druzyny, setDruzyny] = useState<Team[]>([]);
   const [nazwa, setNazwa] = useState('');
   const [mecze, setMecze] = useState<Match[]>([]);
@@ -28,10 +45,15 @@ function App() {
       ...druzyny,
       {
         id: crypto.randomUUID(),
-        tournamentId,
+        tournamentId: turniej.id,
         name: nowaNazwa,
       },
     ]);
+
+    setTurniej((aktualnyTurniej) => ({
+      ...aktualnyTurniej,
+      updatedAt: new Date().toISOString(),
+    }));
   
     setNazwa('');
   }
@@ -77,12 +99,17 @@ function App() {
         status: 'completed',
       },
     ]);
+
+    setTurniej((aktualnyTurniej) => ({
+      ...aktualnyTurniej,
+      updatedAt: new Date().toISOString(),
+    }));
   
     setGoleGospodarzy('');
     setGoleGosci('');
   }
 
- const tabela = druzyny.map((druzyna) => {
+  const tabela: TeamStanding[] = druzyny.map((druzyna) => {
   const statystyki = {
     teamId: druzyna.id,
     nazwa: druzyna.name,
