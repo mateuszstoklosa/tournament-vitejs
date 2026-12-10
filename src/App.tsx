@@ -34,6 +34,7 @@ function App() {
         matches: [],
         goals: [],
         playoffSeeds: [],
+        standingsHistory: [],
       },
     ];
   });
@@ -135,6 +136,7 @@ function App() {
       matches: [],
       goals: [],
       playoffSeeds: [],
+      standingsHistory: [],
     };
 
     setTurnieje((poprzednie) => [...poprzednie, nowyTurniej]);

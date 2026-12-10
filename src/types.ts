@@ -83,6 +83,7 @@ export type TournamentData = {
   matches: Match[]
   goals: GoalEvent[]
   playoffSeeds: PlayoffSeed[]
+  standingsHistory: RoundStandingSnapshot[]
 }
 
 export type TeamStanding = {
@@ -95,4 +96,13 @@ export type TeamStanding = {
   goleZdobyte: number
   goleStracone: number
   punkty: number
+}
+
+export type RoundStandingSnapshot = {
+  id: string
+  tournamentId: string
+  roundId: string
+  roundNumber: number
+  createdAt: string
+  standings: TeamStanding[]
 }
