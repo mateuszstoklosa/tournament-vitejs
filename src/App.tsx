@@ -16,6 +16,11 @@ function App() {
     () => crypto.randomUUID()
   );
   const [selectedRoundId, setSelectedRoundId] = useState('');
+  const [trybPierwszejKolejki, setTrybPierwszejKolejki] =
+    useState<'random' | 'manual'>('random');
+  const [wynikiEdycji, setWynikiEdycji] = useState<
+    Record<string, { gospodarze: string; goscie: string }>
+  >({});
 
   const [turnieje, setTurnieje] = useState<TournamentData[]>(() => {
     const teraz = new Date().toISOString();
@@ -63,6 +68,15 @@ function App() {
     ? mecze.filter((mecz) => mecz.roundId === aktywnaKolejka.id)
     : [];
 
+  const druzynyZajeteWAktywnejKolejce = new Set(
+    meczeAktywnejKolejki.flatMap((mecz) => [mecz.homeTeamId, mecz.awayTeamId])
+  );
+
+  const druzynyPauzujace =
+    aktywnaKolejka?.pairingMode === 'random'
+      ? druzyny.filter((druzyna) => !druzynyZajeteWAktywnejKolejce.has(druzyna.id))
+      : [];
+
   const moznaZamknacAktywnaKolejke = Boolean(
     aktywnaKolejka &&
     aktywnaKolejka.status === 'open' &&
@@ -78,6 +92,8 @@ function App() {
   const [nazwa, setNazwa] = useState('');
   const [nazwaNowegoTurnieju, setNazwaNowegoTurnieju] = useState('');
   const [liczbaDruzynNowegoTurnieju, setLiczbaDruzynNowegoTurnieju] = useState(2);
+  const [liczbaDruzynInput, setLiczbaDruzynInput] = useState('2');
+  const [komunikatLiczbyDruzyn, setKomunikatLiczbyDruzyn] = useState('');
   const [playoffNowegoTurnieju, setPlayoffNowegoTurnieju] =
     useState<PlayoffTeamCount>(2);
 
@@ -193,6 +209,7 @@ function App() {
   function wybierzTurniej(id: string) {
     setSelectedTournamentId(id);
     setSelectedRoundId('');
+    setWynikiEdycji({});
     setNazwa('');
     setGospodarz('');
     setGosc('');
@@ -204,6 +221,12 @@ function App() {
     if (druzyny.length < 2) return;
     if (turniej.status === 'playoff' || turniej.status === 'completed') return;
     if (otwartaKolejkaGrupowa) return;
+
+    const liczbaKolejekGrupowych = rundy.filter(
+      (kolejka) => kolejka.phase === 'group'
+    ).length;
+    const czyPierwszaKolejka = liczbaKolejekGrupowych === 0;
+    const czyLosowanie = czyPierwszaKolejka && trybPierwszejKolejki === 'random';
 
     const numerKolejki =
       Math.max(
@@ -219,9 +242,38 @@ function App() {
       tournamentId: turniej.id,
       phase: 'group',
       number: numerKolejki,
-      pairingMode: 'manual',
+      pairingMode: czyLosowanie ? 'random' : 'manual',
       status: 'open',
     };
+
+    if (czyLosowanie) {
+      const potasowaneDruzyny = [...druzyny];
+
+      // Tasowanie Fishera-Yatesa.
+      for (let i = potasowaneDruzyny.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [potasowaneDruzyny[i], potasowaneDruzyny[j]] = [
+          potasowaneDruzyny[j],
+          potasowaneDruzyny[i],
+        ];
+      }
+
+      const noweMecze: Match[] = [];
+
+      for (let i = 0; i + 1 < potasowaneDruzyny.length; i += 2) {
+        noweMecze.push({
+          id: crypto.randomUUID(),
+          roundId: nowaKolejka.id,
+          homeTeamId: potasowaneDruzyny[i].id,
+          awayTeamId: potasowaneDruzyny[i + 1].id,
+          homeScore: null,
+          awayScore: null,
+          status: 'scheduled',
+        });
+      }
+
+      setMecze((poprzednie) => [...poprzednie, ...noweMecze]);
+    }
 
     setRundy((poprzednie) => [...poprzednie, nowaKolejka]);
     setSelectedRoundId(nowaKolejka.id);
@@ -235,19 +287,37 @@ function App() {
     setGosc('');
     setGoleGospodarzy('');
     setGoleGosci('');
+    setWynikiEdycji({});
   }
 
   function wybierzKolejke(id: string) {
     setSelectedRoundId(id);
+    setWynikiEdycji({});
     setGospodarz('');
     setGosc('');
     setGoleGospodarzy('');
     setGoleGosci('');
   }
 
-  function zmienLiczbeDruzynNowegoTurnieju(wartosc: string) {
-    const liczba = Math.max(2, Math.min(50, Number(wartosc) || 2));
+  function zatwierdzLiczbeDruzynNowegoTurnieju() {
+    const wpisanaWartosc = liczbaDruzynInput.trim();
+    let liczba = Number(wpisanaWartosc);
+    let komunikat = '';
+
+    if (!wpisanaWartosc || !Number.isFinite(liczba) || liczba < 2) {
+      liczba = 2;
+      komunikat = 'Za mała liczba drużyn. Minimalna liczba to 2.';
+    } else if (liczba > 50) {
+      liczba = 50;
+      komunikat = 'Za duża liczba drużyn. Maksymalna liczba to 50.';
+    } else if (!Number.isInteger(liczba)) {
+      liczba = Math.round(liczba);
+      komunikat = 'Liczba drużyn musi być całkowita. Wartość została zaokrąglona.';
+    }
+
     setLiczbaDruzynNowegoTurnieju(liczba);
+    setLiczbaDruzynInput(String(liczba));
+    setKomunikatLiczbyDruzyn(komunikat);
 
     if (playoffNowegoTurnieju > liczba) {
       const dostepne = [2, 4, 8, 16, 32].filter((opcja) => opcja <= liczba);
@@ -307,21 +377,24 @@ function App() {
   function dodajMecz() {
     if (!aktywnaKolejka || aktywnaKolejka.status !== 'open') return;
     if (aktywnaKolejka.phase !== 'group') return;
+    if (aktywnaKolejka.pairingMode === 'random') return;
     if (!gospodarz || !gosc || gospodarz === gosc) return;
+    if (druzynyZajeteWAktywnejKolejce.has(gospodarz)) return;
+    if (druzynyZajeteWAktywnejKolejce.has(gosc)) return;
     if (goleGospodarzy.trim() === '' || goleGosci.trim() === '') return;
-  
+
     const wynikGospodarzy = Number(goleGospodarzy);
     const wynikGosci = Number(goleGosci);
-  
+
     if (
       !Number.isInteger(wynikGospodarzy) ||
       !Number.isInteger(wynikGosci) ||
       wynikGospodarzy < 0 ||
       wynikGosci < 0
     ) return;
-  
-    setMecze([
-      ...mecze,
+
+    setMecze((poprzednie) => [
+      ...poprzednie,
       {
         id: crypto.randomUUID(),
         roundId: aktywnaKolejka.id,
@@ -337,9 +410,78 @@ function App() {
       ...aktualnyTurniej,
       updatedAt: new Date().toISOString(),
     }));
-  
+
+    setGospodarz('');
+    setGosc('');
     setGoleGospodarzy('');
     setGoleGosci('');
+  }
+
+  function zmienWynikEdycji(
+    mecz: Match,
+    pole: 'gospodarze' | 'goscie',
+    wartosc: string
+  ) {
+    setWynikiEdycji((poprzednie) => {
+      const obecnyWynik = poprzednie[mecz.id] ?? {
+        gospodarze: mecz.homeScore === null ? '' : String(mecz.homeScore),
+        goscie: mecz.awayScore === null ? '' : String(mecz.awayScore),
+      };
+
+      return {
+        ...poprzednie,
+        [mecz.id]: {
+          ...obecnyWynik,
+          [pole]: wartosc,
+        },
+      };
+    });
+  }
+
+  function zapiszWynik(meczId: string) {
+    if (!aktywnaKolejka || aktywnaKolejka.status !== 'open') return;
+
+    const mecz = mecze.find(
+      (pozycja) => pozycja.id === meczId && pozycja.roundId === aktywnaKolejka.id
+    );
+    if (!mecz) return;
+
+    const wpisanyWynik = wynikiEdycji[meczId] ?? {
+      gospodarze: mecz.homeScore === null ? '' : String(mecz.homeScore),
+      goscie: mecz.awayScore === null ? '' : String(mecz.awayScore),
+    };
+
+    if (wpisanyWynik.gospodarze.trim() === '' || wpisanyWynik.goscie.trim() === '') {
+      return;
+    }
+
+    const wynikGospodarzy = Number(wpisanyWynik.gospodarze);
+    const wynikGosci = Number(wpisanyWynik.goscie);
+
+    if (
+      !Number.isInteger(wynikGospodarzy) ||
+      !Number.isInteger(wynikGosci) ||
+      wynikGospodarzy < 0 ||
+      wynikGosci < 0
+    ) return;
+
+    setMecze((poprzednie) =>
+      poprzednie.map((pozycja) =>
+        pozycja.id === meczId
+          ? {
+              ...pozycja,
+              homeScore: wynikGospodarzy,
+              awayScore: wynikGosci,
+              status: 'completed',
+            }
+          : pozycja
+      )
+    );
+
+    setTurniej((aktualnyTurniej) => ({
+      ...aktualnyTurniej,
+      updatedAt: new Date().toISOString(),
+    }));
   }
 
   const tabela: TeamStanding[] = druzyny.map((druzyna) => {
@@ -579,10 +721,18 @@ function App() {
             type="number"
             min="2"
             max="50"
-            value={liczbaDruzynNowegoTurnieju}
-            onChange={(e) => zmienLiczbeDruzynNowegoTurnieju(e.target.value)}
+            step="1"
+            value={liczbaDruzynInput}
+            onChange={(e) => {
+              setLiczbaDruzynInput(e.target.value);
+              setKomunikatLiczbyDruzyn('');
+            }}
+            onBlur={zatwierdzLiczbeDruzynNowegoTurnieju}
           />
         </label>
+        {komunikatLiczbyDruzyn && (
+          <p role="alert">{komunikatLiczbyDruzyn}</p>
+        )}
 
         <label>
           Liczba drużyn w playoff:{' '}
@@ -651,6 +801,23 @@ function App() {
         Liczba utworzonych kolejek: {rundy.filter((kolejka) => kolejka.phase === 'group').length}
       </p>
 
+      {rundy.filter((kolejka) => kolejka.phase === 'group').length === 0 && (
+        <p>
+          <label>
+            Sposób utworzenia pierwszej kolejki:{' '}
+            <select
+              value={trybPierwszejKolejki}
+              onChange={(e) =>
+                setTrybPierwszejKolejki(e.target.value as 'random' | 'manual')
+              }
+            >
+              <option value="random">Losowe parowanie</option>
+              <option value="manual">Ręczne dodawanie meczów</option>
+            </select>
+          </label>
+        </p>
+      )}
+
       <button
         onClick={dodajKolejke}
         disabled={
@@ -660,7 +827,9 @@ function App() {
           turniej.status === 'completed'
         }
       >
-        Utwórz kolejną kolejkę
+        {rundy.filter((kolejka) => kolejka.phase === 'group').length === 0
+          ? 'Utwórz pierwszą kolejkę'
+          : 'Utwórz kolejną kolejkę'}
       </button>
 
       {otwartaKolejkaGrupowa && (
@@ -693,7 +862,17 @@ function App() {
         <p>
           Edytujesz kolejkę {aktywnaKolejka.number}. Status:{' '}
           <strong>{aktywnaKolejka.status === 'open' ? 'otwarta' : 'zamknięta'}</strong>.
-          {' '}Tryb: ręczne dodawanie meczów.
+          {' '}Tryb:{' '}
+          {aktywnaKolejka.pairingMode === 'random'
+            ? 'losowe parowanie'
+            : 'ręczne dodawanie meczów'}.
+        </p>
+      )}
+
+      {aktywnaKolejka?.pairingMode === 'random' && druzynyPauzujace.length > 0 && (
+        <p>
+          Pauza w tej kolejce: {druzynyPauzujace.map((druzyna) => druzyna.name).join(', ')}.
+          {' '}Ta drużyna nie rozgrywa meczu i nie otrzymuje punktów za tę kolejkę.
         </p>
       )}
 
@@ -715,64 +894,80 @@ function App() {
       )}
 
       <h2>Dodaj mecz</h2>
-      {!aktywnaKolejka && <p>Najpierw utwórz lub wybierz kolejkę.</p>}
-      {aktywnaKolejka && aktywnaKolejka.status !== 'open' && (
-        <p>Ta kolejka jest zamknięta. Nie można dodawać do niej meczów.</p>
-      )}
+      {aktywnaKolejka?.pairingMode === 'random' ? (
+        <p>
+          Pary zostały utworzone automatycznie. Wpisz wyniki przy meczach poniżej.
+        </p>
+      ) : (
+        <>
+          {!aktywnaKolejka && <p>Najpierw utwórz lub wybierz kolejkę.</p>}
+          {aktywnaKolejka && aktywnaKolejka.status !== 'open' && (
+            <p>Ta kolejka jest zamknięta. Nie można dodawać do niej meczów.</p>
+          )}
 
-      <select
-        value={gospodarz}
-        onChange={(e) => setGospodarz(e.target.value)}
-        disabled={!aktywnaKolejka || aktywnaKolejka.status !== 'open'}
-      >
-        <option value="">Wybierz gospodarza</option>
-        {druzyny.map((d) => (
-          <option key={d.id} value={d.id}>
-            {d.name}
-          </option>
-        ))}
-      </select>{' '}
-      <input
-        type="number"
-        min="0"
-        value={goleGospodarzy}
-        onChange={(e) => setGoleGospodarzy(e.target.value)}
-        placeholder="Gole"
-        disabled={!aktywnaKolejka || aktywnaKolejka.status !== 'open'}
-      />
-      {' – '}
-      <input
-        type="number"
-        min="0"
-        value={goleGosci}
-        onChange={(e) => setGoleGosci(e.target.value)}
-        placeholder="Gole"
-        disabled={!aktywnaKolejka || aktywnaKolejka.status !== 'open'}
-      />{' '}
-      <select
-        value={gosc}
-        onChange={(e) => setGosc(e.target.value)}
-        disabled={!aktywnaKolejka || aktywnaKolejka.status !== 'open'}
-      >
-        <option value="">Wybierz gościa</option>
-        {druzyny.map((d) => (
-          <option key={d.id} value={d.id}>
-            {d.name}
-          </option>
-        ))}
-      </select>
-      <p>
-        <button
-          onClick={dodajMecz}
-          disabled={
-            !aktywnaKolejka ||
-            aktywnaKolejka.status !== 'open' ||
-            druzyny.length < 2
-          }
-        >
-          Zapisz mecz w kolejce
-        </button>
-      </p>
+          <select
+            value={gospodarz}
+            onChange={(e) => setGospodarz(e.target.value)}
+            disabled={!aktywnaKolejka || aktywnaKolejka.status !== 'open'}
+          >
+            <option value="">Wybierz gospodarza</option>
+            {druzyny.map((d) => (
+              <option
+                key={d.id}
+                value={d.id}
+                disabled={druzynyZajeteWAktywnejKolejce.has(d.id)}
+              >
+                {d.name}
+              </option>
+            ))}
+          </select>{' '}
+          <input
+            type="number"
+            min="0"
+            value={goleGospodarzy}
+            onChange={(e) => setGoleGospodarzy(e.target.value)}
+            placeholder="Gole"
+            disabled={!aktywnaKolejka || aktywnaKolejka.status !== 'open'}
+          />
+          {' – '}
+          <input
+            type="number"
+            min="0"
+            value={goleGosci}
+            onChange={(e) => setGoleGosci(e.target.value)}
+            placeholder="Gole"
+            disabled={!aktywnaKolejka || aktywnaKolejka.status !== 'open'}
+          />{' '}
+          <select
+            value={gosc}
+            onChange={(e) => setGosc(e.target.value)}
+            disabled={!aktywnaKolejka || aktywnaKolejka.status !== 'open'}
+          >
+            <option value="">Wybierz gościa</option>
+            {druzyny.map((d) => (
+              <option
+                key={d.id}
+                value={d.id}
+                disabled={druzynyZajeteWAktywnejKolejce.has(d.id)}
+              >
+                {d.name}
+              </option>
+            ))}
+          </select>
+          <p>
+            <button
+              onClick={dodajMecz}
+              disabled={
+                !aktywnaKolejka ||
+                aktywnaKolejka.status !== 'open' ||
+                druzyny.length < 2
+              }
+            >
+              Zapisz mecz w kolejce
+            </button>
+          </p>
+        </>
+      )}
 
       <h2>Mecze wybranej kolejki</h2>
       {!aktywnaKolejka && <p>Wybierz kolejkę, aby zobaczyć jej mecze.</p>}
@@ -784,9 +979,42 @@ function App() {
           <li key={mecz.id}>
             {druzyny.find((d) => d.id === mecz.homeTeamId)?.name}
             {' '}
-            {mecz.homeScore} : {mecz.awayScore}
+            <input
+              type="number"
+              min="0"
+              value={
+                wynikiEdycji[mecz.id]?.gospodarze ??
+                (mecz.homeScore === null ? '' : String(mecz.homeScore))
+              }
+              onChange={(e) =>
+                zmienWynikEdycji(mecz, 'gospodarze', e.target.value)
+              }
+              disabled={aktywnaKolejka?.status !== 'open'}
+              aria-label="Gole gospodarzy"
+            />
+            {' : '}
+            <input
+              type="number"
+              min="0"
+              value={
+                wynikiEdycji[mecz.id]?.goscie ??
+                (mecz.awayScore === null ? '' : String(mecz.awayScore))
+              }
+              onChange={(e) => zmienWynikEdycji(mecz, 'goscie', e.target.value)}
+              disabled={aktywnaKolejka?.status !== 'open'}
+              aria-label="Gole gości"
+            />
             {' '}
             {druzyny.find((d) => d.id === mecz.awayTeamId)?.name}
+            {' '}
+            <button
+              onClick={() => zapiszWynik(mecz.id)}
+              disabled={aktywnaKolejka?.status !== 'open'}
+            >
+              {mecz.status === 'completed' ? 'Zaktualizuj wynik' : 'Zapisz wynik'}
+            </button>
+            {' '}
+            <span>{mecz.status === 'completed' ? 'wynik zapisany' : 'oczekuje na wynik'}</span>
           </li>
         ))}
       </ul>
