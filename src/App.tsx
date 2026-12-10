@@ -11,6 +11,137 @@ import type {
   RoundStandingSnapshot,
 } from './types';
 
+type AutomaticPairingMode = 'standings_order' | 'swiss';
+
+type MatchPair = {
+  homeTeamId: string;
+  awayTeamId: string;
+};
+
+function getPairKey(teamAId: string, teamBId: string) {
+  return [teamAId, teamBId].sort().join('::');
+}
+
+function createAutomaticPairings(
+  teams: Team[],
+  standings: TeamStanding[],
+  previousRoundMatches: Match[],
+  previousByeTeamIds: Set<string>,
+  mode: AutomaticPairingMode
+): { pairs: MatchPair[]; byeTeamId: string | null } {
+  const teamById = new Map(teams.map((team) => [team.id, team]));
+  const orderedTeams = standings
+    .map((standing) => teamById.get(standing.teamId))
+    .filter((team): team is Team => Boolean(team));
+
+  const rankByTeamId = new Map(
+    standings.map((standing, index) => [standing.teamId, index])
+  );
+  const pointsByTeamId = new Map(
+    standings.map((standing) => [standing.teamId, standing.punkty])
+  );
+  const previousPairKeys = new Set(
+    previousRoundMatches.map((match) =>
+      getPairKey(match.homeTeamId, match.awayTeamId)
+    )
+  );
+
+  let byeTeamId: string | null = null;
+  const teamsToPair = [...orderedTeams];
+
+  if (teamsToPair.length % 2 !== 0) {
+    // Przy nieparzystej liczbie drużyn pauzuje najniżej sklasyfikowana
+    // drużyna, która nie miała pauzy w poprzedniej kolejce.
+    const byeCandidate = [...teamsToPair]
+      .reverse()
+      .find((team) => !previousByeTeamIds.has(team.id)) ?? teamsToPair[teamsToPair.length - 1];
+
+    byeTeamId = byeCandidate.id;
+    teamsToPair.splice(
+      teamsToPair.findIndex((team) => team.id === byeCandidate.id),
+      1
+    );
+  }
+
+  const memo = new Map<string, MatchPair[] | null>();
+
+  function findPairing(remainingTeams: Team[]): MatchPair[] | null {
+    if (remainingTeams.length === 0) return [];
+
+    const memoKey = remainingTeams.map((team) => team.id).join('|');
+    if (memo.has(memoKey)) return memo.get(memoKey) ?? null;
+
+    const firstTeam = remainingTeams[0];
+    const firstRank = rankByTeamId.get(firstTeam.id) ?? 0;
+    const firstPoints = pointsByTeamId.get(firstTeam.id) ?? 0;
+
+    const candidates = remainingTeams.slice(1).sort((teamA, teamB) => {
+      const rankA = rankByTeamId.get(teamA.id) ?? 0;
+      const rankB = rankByTeamId.get(teamB.id) ?? 0;
+
+      if (mode === 'standings_order') {
+        return (
+          Math.abs(rankA - firstRank) - Math.abs(rankB - firstRank) ||
+          rankA - rankB
+        );
+      }
+
+      // System szwajcarski: najpierw przeciwnicy z taką samą liczbą punktów.
+      // W obrębie grupy punktowej najwyższe miejsce łączy się z niższym.
+      const pointsA = pointsByTeamId.get(teamA.id) ?? 0;
+      const pointsB = pointsByTeamId.get(teamB.id) ?? 0;
+      const differenceA = Math.abs(firstPoints - pointsA);
+      const differenceB = Math.abs(firstPoints - pointsB);
+
+      if (differenceA !== differenceB) return differenceA - differenceB;
+      if (differenceA === 0 && differenceB === 0) return rankB - rankA;
+      return (
+        Math.abs(rankA - firstRank) - Math.abs(rankB - firstRank) ||
+        rankA - rankB
+      );
+    });
+
+    for (const opponent of candidates) {
+      if (previousPairKeys.has(getPairKey(firstTeam.id, opponent.id))) {
+        continue;
+      }
+
+      const remainingAfterPair = remainingTeams.filter(
+        (team) => team.id !== firstTeam.id && team.id !== opponent.id
+      );
+      const nextPairs = findPairing(remainingAfterPair);
+
+      if (nextPairs !== null) {
+        const result = [
+          { homeTeamId: firstTeam.id, awayTeamId: opponent.id },
+          ...nextPairs,
+        ];
+        memo.set(memoKey, result);
+        return result;
+      }
+    }
+
+    memo.set(memoKey, null);
+    return null;
+  }
+
+  let pairs = findPairing(teamsToPair);
+
+  // Dla dwóch drużyn rewanż jest nieunikniony. Dla większej liczby drużyn
+  // algorytm szuka układu, który nie powtarza par z bezpośrednio poprzedniej kolejki.
+  if (pairs === null) {
+    pairs = [];
+    for (let index = 0; index + 1 < teamsToPair.length; index += 2) {
+      pairs.push({
+        homeTeamId: teamsToPair[index].id,
+        awayTeamId: teamsToPair[index + 1].id,
+      });
+    }
+  }
+
+  return { pairs, byeTeamId };
+}
+
 function App() {
   const [selectedTournamentId, setSelectedTournamentId] = useState<string>(
     () => crypto.randomUUID()
@@ -18,6 +149,9 @@ function App() {
   const [selectedRoundId, setSelectedRoundId] = useState('');
   const [trybPierwszejKolejki, setTrybPierwszejKolejki] =
     useState<'random' | 'manual'>('random');
+  const [trybKolejnychKolejek, setTrybKolejnychKolejek] = useState<
+    AutomaticPairingMode | 'manual'
+  >('swiss');
   const [wynikiEdycji, setWynikiEdycji] = useState<
     Record<string, { gospodarze: string; goscie: string }>
   >({});
@@ -72,10 +206,38 @@ function App() {
     meczeAktywnejKolejki.flatMap((mecz) => [mecz.homeTeamId, mecz.awayTeamId])
   );
 
-  const druzynyPauzujace =
-    aktywnaKolejka?.pairingMode === 'random'
-      ? druzyny.filter((druzyna) => !druzynyZajeteWAktywnejKolejce.has(druzyna.id))
-      : [];
+  const czyAutomatyczneParowanie = Boolean(
+    aktywnaKolejka &&
+    ['random', 'standings_order', 'swiss'].includes(aktywnaKolejka.pairingMode)
+  );
+
+  const druzynyPauzujace = czyAutomatyczneParowanie
+    ? druzyny.filter((druzyna) => !druzynyZajeteWAktywnejKolejce.has(druzyna.id))
+    : [];
+
+  const poprzedniaKolejkaGrupowa = aktywnaKolejka
+    ? rundy
+        .filter(
+          (kolejka) =>
+            kolejka.phase === 'group' &&
+            kolejka.number < aktywnaKolejka.number
+        )
+        .sort((a, b) => b.number - a.number)[0] ?? null
+    : null;
+
+  const poprzednieMeczeGrupowe = poprzedniaKolejkaGrupowa
+    ? mecze.filter((mecz) => mecz.roundId === poprzedniaKolejkaGrupowa.id)
+    : [];
+
+  function czyBezposredniRewanz(teamAId: string, teamBId: string) {
+    if (!teamAId || !teamBId || druzyny.length <= 2) return false;
+
+    return poprzednieMeczeGrupowe.some(
+      (mecz) =>
+        (mecz.homeTeamId === teamAId && mecz.awayTeamId === teamBId) ||
+        (mecz.homeTeamId === teamBId && mecz.awayTeamId === teamAId)
+    );
+  }
 
   const moznaZamknacAktywnaKolejke = Boolean(
     aktywnaKolejka &&
@@ -222,19 +384,16 @@ function App() {
     if (turniej.status === 'playoff' || turniej.status === 'completed') return;
     if (otwartaKolejkaGrupowa) return;
 
-    const liczbaKolejekGrupowych = rundy.filter(
-      (kolejka) => kolejka.phase === 'group'
-    ).length;
-    const czyPierwszaKolejka = liczbaKolejekGrupowych === 0;
-    const czyLosowanie = czyPierwszaKolejka && trybPierwszejKolejki === 'random';
+    const kolejkiGrupowe = rundy
+      .filter((kolejka) => kolejka.phase === 'group')
+      .sort((a, b) => a.number - b.number);
+    const czyPierwszaKolejka = kolejkiGrupowe.length === 0;
+    const poprzedniaKolejka = kolejkiGrupowe[kolejkiGrupowe.length - 1] ?? null;
+    const numerKolejki = (poprzedniaKolejka?.number ?? 0) + 1;
 
-    const numerKolejki =
-      Math.max(
-        0,
-        ...rundy
-          .filter((kolejka) => kolejka.phase === 'group')
-          .map((kolejka) => kolejka.number)
-      ) + 1;
+    const trybParowania = czyPierwszaKolejka
+      ? trybPierwszejKolejki
+      : trybKolejnychKolejek;
 
     const teraz = new Date().toISOString();
     const nowaKolejka: Round = {
@@ -242,35 +401,63 @@ function App() {
       tournamentId: turniej.id,
       phase: 'group',
       number: numerKolejki,
-      pairingMode: czyLosowanie ? 'random' : 'manual',
+      pairingMode: trybParowania,
       status: 'open',
     };
 
-    if (czyLosowanie) {
-      const potasowaneDruzyny = [...druzyny];
+    if (trybParowania !== 'manual') {
+      let nowePary: MatchPair[] = [];
 
-      // Tasowanie Fishera-Yatesa.
-      for (let i = potasowaneDruzyny.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        [potasowaneDruzyny[i], potasowaneDruzyny[j]] = [
-          potasowaneDruzyny[j],
-          potasowaneDruzyny[i],
-        ];
+      if (trybParowania === 'random') {
+        const potasowaneDruzyny = [...druzyny];
+
+        // Tasowanie Fishera-Yatesa.
+        for (let i = potasowaneDruzyny.length - 1; i > 0; i--) {
+          const j = Math.floor(Math.random() * (i + 1));
+          [potasowaneDruzyny[i], potasowaneDruzyny[j]] = [
+            potasowaneDruzyny[j],
+            potasowaneDruzyny[i],
+          ];
+        }
+
+        for (let i = 0; i + 1 < potasowaneDruzyny.length; i += 2) {
+          nowePary.push({
+            homeTeamId: potasowaneDruzyny[i].id,
+            awayTeamId: potasowaneDruzyny[i + 1].id,
+          });
+        }
+      } else {
+        const poprzednieMecze = poprzedniaKolejka
+          ? mecze.filter((mecz) => mecz.roundId === poprzedniaKolejka.id)
+          : [];
+        const druzynyZagranePoprzednio = new Set(
+          poprzednieMecze.flatMap((mecz) => [mecz.homeTeamId, mecz.awayTeamId])
+        );
+        const druzynyPauzujacePoprzednio = new Set(
+          druzyny
+            .filter((druzyna) => !druzynyZagranePoprzednio.has(druzyna.id))
+            .map((druzyna) => druzyna.id)
+        );
+
+        const wynikParowania = createAutomaticPairings(
+          druzyny,
+          tabela,
+          poprzednieMecze,
+          druzynyPauzujacePoprzednio,
+          trybParowania
+        );
+        nowePary = wynikParowania.pairs;
       }
 
-      const noweMecze: Match[] = [];
-
-      for (let i = 0; i + 1 < potasowaneDruzyny.length; i += 2) {
-        noweMecze.push({
-          id: crypto.randomUUID(),
-          roundId: nowaKolejka.id,
-          homeTeamId: potasowaneDruzyny[i].id,
-          awayTeamId: potasowaneDruzyny[i + 1].id,
-          homeScore: null,
-          awayScore: null,
-          status: 'scheduled',
-        });
-      }
+      const noweMecze: Match[] = nowePary.map((para) => ({
+        id: crypto.randomUUID(),
+        roundId: nowaKolejka.id,
+        homeTeamId: para.homeTeamId,
+        awayTeamId: para.awayTeamId,
+        homeScore: null,
+        awayScore: null,
+        status: 'scheduled',
+      }));
 
       setMecze((poprzednie) => [...poprzednie, ...noweMecze]);
     }
@@ -377,10 +564,11 @@ function App() {
   function dodajMecz() {
     if (!aktywnaKolejka || aktywnaKolejka.status !== 'open') return;
     if (aktywnaKolejka.phase !== 'group') return;
-    if (aktywnaKolejka.pairingMode === 'random') return;
+    if (aktywnaKolejka.pairingMode !== 'manual') return;
     if (!gospodarz || !gosc || gospodarz === gosc) return;
     if (druzynyZajeteWAktywnejKolejce.has(gospodarz)) return;
     if (druzynyZajeteWAktywnejKolejce.has(gosc)) return;
+    if (czyBezposredniRewanz(gospodarz, gosc)) return;
     if (goleGospodarzy.trim() === '' || goleGosci.trim() === '') return;
 
     const wynikGospodarzy = Number(goleGospodarzy);
@@ -818,6 +1006,27 @@ function App() {
         </p>
       )}
 
+      {rundy.filter((kolejka) => kolejka.phase === 'group').length > 0 &&
+        !otwartaKolejkaGrupowa && (
+          <p>
+            <label>
+              Sposób utworzenia kolejnej kolejki:{' '}
+              <select
+                value={trybKolejnychKolejek}
+                onChange={(e) =>
+                  setTrybKolejnychKolejek(
+                    e.target.value as AutomaticPairingMode | 'manual'
+                  )
+                }
+              >
+                <option value="swiss">System szwajcarski</option>
+                <option value="standings_order">Według kolejności w tabeli (1–2, 3–4...)</option>
+                <option value="manual">Ręczne dodawanie meczów</option>
+              </select>
+            </label>
+          </p>
+        )}
+
       <button
         onClick={dodajKolejke}
         disabled={
@@ -835,6 +1044,11 @@ function App() {
       {otwartaKolejkaGrupowa && (
         <p>
           Otwarta kolejka: {otwartaKolejkaGrupowa.number}. Najpierw trzeba ją zamknąć, aby utworzyć następną.
+        </p>
+      )}
+      {rundy.filter((kolejka) => kolejka.phase === 'group').length > 0 && (
+        <p>
+          Parowanie automatyczne oraz tryb ręczny unikają powtórzenia meczu z bezpośrednio poprzedniej kolejki, jeśli istnieje inna możliwość.
         </p>
       )}
 
@@ -865,11 +1079,15 @@ function App() {
           {' '}Tryb:{' '}
           {aktywnaKolejka.pairingMode === 'random'
             ? 'losowe parowanie'
-            : 'ręczne dodawanie meczów'}.
+            : aktywnaKolejka.pairingMode === 'standings_order'
+              ? 'według kolejności w tabeli'
+              : aktywnaKolejka.pairingMode === 'swiss'
+                ? 'system szwajcarski (punkty i pozycja w tabeli)'
+                : 'ręczne dodawanie meczów'}.
         </p>
       )}
 
-      {aktywnaKolejka?.pairingMode === 'random' && druzynyPauzujace.length > 0 && (
+      {czyAutomatyczneParowanie && druzynyPauzujace.length > 0 && (
         <p>
           Pauza w tej kolejce: {druzynyPauzujace.map((druzyna) => druzyna.name).join(', ')}.
           {' '}Ta drużyna nie rozgrywa meczu i nie otrzymuje punktów za tę kolejkę.
@@ -894,7 +1112,7 @@ function App() {
       )}
 
       <h2>Dodaj mecz</h2>
-      {aktywnaKolejka?.pairingMode === 'random' ? (
+      {czyAutomatyczneParowanie ? (
         <p>
           Pary zostały utworzone automatycznie. Wpisz wyniki przy meczach poniżej.
         </p>
@@ -905,6 +1123,11 @@ function App() {
             <p>Ta kolejka jest zamknięta. Nie można dodawać do niej meczów.</p>
           )}
 
+          {gospodarz && gosc && czyBezposredniRewanz(gospodarz, gosc) && (
+            <p role="alert">
+              Te drużyny grały ze sobą w poprzedniej kolejce. Wybierz innego przeciwnika.
+            </p>
+          )}
           <select
             value={gospodarz}
             onChange={(e) => setGospodarz(e.target.value)}
@@ -915,7 +1138,10 @@ function App() {
               <option
                 key={d.id}
                 value={d.id}
-                disabled={druzynyZajeteWAktywnejKolejce.has(d.id)}
+                disabled={
+                  druzynyZajeteWAktywnejKolejce.has(d.id) ||
+                  (Boolean(gosc) && czyBezposredniRewanz(d.id, gosc))
+                }
               >
                 {d.name}
               </option>
@@ -948,7 +1174,10 @@ function App() {
               <option
                 key={d.id}
                 value={d.id}
-                disabled={druzynyZajeteWAktywnejKolejce.has(d.id)}
+                disabled={
+                  druzynyZajeteWAktywnejKolejce.has(d.id) ||
+                  (Boolean(gospodarz) && czyBezposredniRewanz(gospodarz, d.id))
+                }
               >
                 {d.name}
               </option>
@@ -960,7 +1189,8 @@ function App() {
               disabled={
                 !aktywnaKolejka ||
                 aktywnaKolejka.status !== 'open' ||
-                druzyny.length < 2
+                druzyny.length < 2 ||
+                (Boolean(gospodarz && gosc) && czyBezposredniRewanz(gospodarz, gosc))
               }
             >
               Zapisz mecz w kolejce
