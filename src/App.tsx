@@ -5,14 +5,17 @@ import type {
   Match,
   Tournament,
   TeamStanding,
+  Round,
   TournamentData,
   PlayoffTeamCount,
+  RoundStandingSnapshot,
 } from './types';
 
 function App() {
-  const [selectedTournamentId, setSelectedTournamentId] = useState(
+  const [selectedTournamentId, setSelectedTournamentId] = useState<string>(
     () => crypto.randomUUID()
   );
+  const [selectedRoundId, setSelectedRoundId] = useState('');
 
   const [turnieje, setTurnieje] = useState<TournamentData[]>(() => {
     const teraz = new Date().toISOString();
@@ -46,6 +49,31 @@ function App() {
   const turniej = aktywneDane.tournament;
   const druzyny = aktywneDane.teams;
   const mecze = aktywneDane.matches;
+  const rundy = aktywneDane.rounds;
+
+  const aktywnaKolejka = rundy.find(
+    (kolejka) => kolejka.id === selectedRoundId
+  ) ?? null;
+
+  const otwartaKolejkaGrupowa = rundy.find(
+    (kolejka) => kolejka.phase === 'group' && kolejka.status === 'open'
+  ) ?? null;
+
+  const meczeAktywnejKolejki = aktywnaKolejka
+    ? mecze.filter((mecz) => mecz.roundId === aktywnaKolejka.id)
+    : [];
+
+  const moznaZamknacAktywnaKolejke = Boolean(
+    aktywnaKolejka &&
+    aktywnaKolejka.status === 'open' &&
+    meczeAktywnejKolejki.length > 0 &&
+    meczeAktywnejKolejki.every(
+      (mecz) =>
+        mecz.status === 'completed' &&
+        mecz.homeScore !== null &&
+        mecz.awayScore !== null
+    )
+  );
 
   const [nazwa, setNazwa] = useState('');
   const [nazwaNowegoTurnieju, setNazwaNowegoTurnieju] = useState('');
@@ -112,6 +140,18 @@ function App() {
     }));
   }
 
+  function setRundy(
+    aktualizator: Round[] | ((poprzednie: Round[]) => Round[])
+  ) {
+    aktualizujAktywnyTurniej((dane) => ({
+      ...dane,
+      rounds:
+        typeof aktualizator === 'function'
+          ? aktualizator(dane.rounds)
+          : aktualizator,
+    }));
+  }
+
   function dodajTurniej() {
     const nowaNazwa = nazwaNowegoTurnieju.trim();
 
@@ -141,6 +181,7 @@ function App() {
 
     setTurnieje((poprzednie) => [...poprzednie, nowyTurniej]);
     setSelectedTournamentId(nowyId);
+    setSelectedRoundId('');
     setNazwaNowegoTurnieju('');
     setNazwa('');
     setGospodarz('');
@@ -151,6 +192,7 @@ function App() {
 
   function wybierzTurniej(id: string) {
     setSelectedTournamentId(id);
+    setSelectedRoundId('');
     setNazwa('');
     setGospodarz('');
     setGosc('');
@@ -158,27 +200,45 @@ function App() {
     setGoleGosci('');
   }
 
-  function usunAktywnyTurniej() {
-    if (turnieje.length <= 1) return;
+  function dodajKolejke() {
+    if (druzyny.length < 2) return;
+    if (turniej.status === 'playoff' || turniej.status === 'completed') return;
+    if (otwartaKolejkaGrupowa) return;
 
-    const potwierdzenie = window.confirm(
-      `Czy na pewno chcesz usunąć turniej "${turniej.name}"? Wszystkie drużyny, mecze i pozostałe dane tego turnieju zostaną usunięte.`
-    );
+    const numerKolejki =
+      Math.max(
+        0,
+        ...rundy
+          .filter((kolejka) => kolejka.phase === 'group')
+          .map((kolejka) => kolejka.number)
+      ) + 1;
 
-    if (!potwierdzenie) return;
+    const teraz = new Date().toISOString();
+    const nowaKolejka: Round = {
+      id: crypto.randomUUID(),
+      tournamentId: turniej.id,
+      phase: 'group',
+      number: numerKolejki,
+      pairingMode: 'manual',
+      status: 'open',
+    };
 
-    const pozostaleTurnieje = turnieje.filter(
-      (dane) => dane.tournament.id !== selectedTournamentId
-    );
+    setRundy((poprzednie) => [...poprzednie, nowaKolejka]);
+    setSelectedRoundId(nowaKolejka.id);
+    setTurniej((aktualnyTurniej) => ({
+      ...aktualnyTurniej,
+      status: 'group_stage',
+      updatedAt: teraz,
+    }));
 
-    // Zabezpieczenie: aplikacja zawsze musi mieć co najmniej jeden turniej.
-    if (pozostaleTurnieje.length === 0) return;
+    setGospodarz('');
+    setGosc('');
+    setGoleGospodarzy('');
+    setGoleGosci('');
+  }
 
-    setTurnieje(pozostaleTurnieje);
-    setSelectedTournamentId(pozostaleTurnieje[0].tournament.id);
-
-    // Czyścimy pola formularzy po przełączeniu na inny turniej.
-    setNazwa('');
+  function wybierzKolejke(id: string) {
+    setSelectedRoundId(id);
     setGospodarz('');
     setGosc('');
     setGoleGospodarzy('');
@@ -200,6 +260,7 @@ function App() {
   function dodajDruzyne() {
     const nowaNazwa = nazwa.trim();
   
+    if (rundy.length > 0) return;
     if (!nowaNazwa) return;
     if (druzyny.length >= turniej.participantCount) return;
   
@@ -227,6 +288,8 @@ function App() {
   }
 
   function usunDruzyne(druzynaId: string) {
+    if (rundy.length > 0) return;
+
     setDruzyny(druzyny.filter((d) => d.id !== druzynaId));
   
     setMecze(
@@ -242,6 +305,8 @@ function App() {
   }
 
   function dodajMecz() {
+    if (!aktywnaKolejka || aktywnaKolejka.status !== 'open') return;
+    if (aktywnaKolejka.phase !== 'group') return;
     if (!gospodarz || !gosc || gospodarz === gosc) return;
     if (goleGospodarzy.trim() === '' || goleGosci.trim() === '') return;
   
@@ -259,7 +324,7 @@ function App() {
       ...mecze,
       {
         id: crypto.randomUUID(),
-        roundId: null,
+        roundId: aktywnaKolejka.id,
         homeTeamId: gospodarz,
         awayTeamId: gosc,
         homeScore: wynikGospodarzy,
@@ -452,6 +517,39 @@ function App() {
     );
   });
 
+  function zamknijAktywnaKolejke() {
+    if (!aktywnaKolejka || !moznaZamknacAktywnaKolejke) return;
+
+    const teraz = new Date().toISOString();
+    const snapshot: RoundStandingSnapshot = {
+      id: crypto.randomUUID(),
+      tournamentId: turniej.id,
+      roundId: aktywnaKolejka.id,
+      roundNumber: aktywnaKolejka.number,
+      createdAt: teraz,
+      standings: tabela.map((pozycja) => ({ ...pozycja })),
+    };
+
+    aktualizujAktywnyTurniej((dane) => ({
+      ...dane,
+      rounds: dane.rounds.map((kolejka) =>
+        kolejka.id === aktywnaKolejka.id
+          ? { ...kolejka, status: 'closed' }
+          : kolejka
+      ),
+      standingsHistory: [
+        ...dane.standingsHistory.filter(
+          (zapis) => zapis.roundId !== aktywnaKolejka.id
+        ),
+        snapshot,
+      ],
+      tournament: {
+        ...dane.tournament,
+        updatedAt: teraz,
+      },
+    }));
+  }
+
   return (
     <main>
       <h1>Menadżer turniejów</h1>
@@ -510,17 +608,6 @@ function App() {
       <p>
         Aktywny turniej: <strong>{turniej.name}</strong>
       </p>
-      <p>
-        <button
-          onClick={usunAktywnyTurniej}
-          disabled={turnieje.length <= 1}
-        >
-          Usuń aktywny turniej
-        </button>
-      </p>
-      {turnieje.length <= 1 && (
-        <p>Nie można usunąć ostatniego turnieju.</p>
-      )}
 
       <hr />
       <h2>Drużyny</h2>
@@ -534,7 +621,7 @@ function App() {
       />
       <button
         onClick={dodajDruzyne}
-        disabled={druzyny.length >= turniej.participantCount}
+        disabled={druzyny.length >= turniej.participantCount || rundy.length > 0}
       >
         Dodaj drużynę
       </button>
@@ -542,20 +629,107 @@ function App() {
       {druzyny.map((druzyna) => (
         <li key={druzyna.id}>
       {druzyna.name}{' '}
-        <button onClick={() => usunDruzyne(druzyna.id)}>
+        <button
+          onClick={() => usunDruzyne(druzyna.id)}
+          disabled={rundy.length > 0}
+        >
       Usuń
           </button>
         </li>
       ))}
       </ul>
+      {rundy.length > 0 && (
+        <p>
+          Skład drużyn jest zablokowany od momentu utworzenia pierwszej kolejki,
+          aby nie zmieniać wyników i zapisanych tabel historycznych.
+        </p>
+      )}
       <hr />
+      <hr />
+      <h2>Kolejki fazy grupowej</h2>
+      <p>
+        Liczba utworzonych kolejek: {rundy.filter((kolejka) => kolejka.phase === 'group').length}
+      </p>
+
+      <button
+        onClick={dodajKolejke}
+        disabled={
+          druzyny.length < 2 ||
+          Boolean(otwartaKolejkaGrupowa) ||
+          turniej.status === 'playoff' ||
+          turniej.status === 'completed'
+        }
+      >
+        Utwórz kolejną kolejkę
+      </button>
+
+      {otwartaKolejkaGrupowa && (
+        <p>
+          Otwarta kolejka: {otwartaKolejkaGrupowa.number}. Najpierw trzeba ją zamknąć, aby utworzyć następną.
+        </p>
+      )}
+
+      <p>
+        <label>
+          Wybrana kolejka:{' '}
+          <select
+            value={selectedRoundId}
+            onChange={(e) => wybierzKolejke(e.target.value)}
+          >
+            <option value="">Wybierz kolejkę</option>
+            {rundy
+              .filter((kolejka) => kolejka.phase === 'group')
+              .sort((a, b) => a.number - b.number)
+              .map((kolejka) => (
+                <option key={kolejka.id} value={kolejka.id}>
+                  Kolejka {kolejka.number} ({kolejka.status === 'open' ? 'otwarta' : 'zamknięta'})
+                </option>
+              ))}
+          </select>
+        </label>
+      </p>
+
+      {aktywnaKolejka && (
+        <p>
+          Edytujesz kolejkę {aktywnaKolejka.number}. Status:{' '}
+          <strong>{aktywnaKolejka.status === 'open' ? 'otwarta' : 'zamknięta'}</strong>.
+          {' '}Tryb: ręczne dodawanie meczów.
+        </p>
+      )}
+
+      {aktywnaKolejka?.status === 'open' && (
+        <div>
+          <button
+            onClick={zamknijAktywnaKolejke}
+            disabled={!moznaZamknacAktywnaKolejke}
+          >
+            Zamknij kolejkę i zapisz tabelę
+          </button>
+          {!moznaZamknacAktywnaKolejke && (
+            <p>
+              Aby zamknąć kolejkę, dodaj co najmniej jeden mecz i uzupełnij
+              wyniki wszystkich meczów.
+            </p>
+          )}
+        </div>
+      )}
+
       <h2>Dodaj mecz</h2>
-      <select value={gospodarz} onChange={(e) => setGospodarz(e.target.value)}>
+      {!aktywnaKolejka && <p>Najpierw utwórz lub wybierz kolejkę.</p>}
+      {aktywnaKolejka && aktywnaKolejka.status !== 'open' && (
+        <p>Ta kolejka jest zamknięta. Nie można dodawać do niej meczów.</p>
+      )}
+
+      <select
+        value={gospodarz}
+        onChange={(e) => setGospodarz(e.target.value)}
+        disabled={!aktywnaKolejka || aktywnaKolejka.status !== 'open'}
+      >
         <option value="">Wybierz gospodarza</option>
         {druzyny.map((d) => (
           <option key={d.id} value={d.id}>
-          {d.name}
-        </option>
+            {d.name}
+          </option>
         ))}
       </select>{' '}
       <input
@@ -564,6 +738,7 @@ function App() {
         value={goleGospodarzy}
         onChange={(e) => setGoleGospodarzy(e.target.value)}
         placeholder="Gole"
+        disabled={!aktywnaKolejka || aktywnaKolejka.status !== 'open'}
       />
       {' – '}
       <input
@@ -572,33 +747,50 @@ function App() {
         value={goleGosci}
         onChange={(e) => setGoleGosci(e.target.value)}
         placeholder="Gole"
+        disabled={!aktywnaKolejka || aktywnaKolejka.status !== 'open'}
       />{' '}
-      <select value={gosc} onChange={(e) => setGosc(e.target.value)}>
+      <select
+        value={gosc}
+        onChange={(e) => setGosc(e.target.value)}
+        disabled={!aktywnaKolejka || aktywnaKolejka.status !== 'open'}
+      >
         <option value="">Wybierz gościa</option>
         {druzyny.map((d) => (
-           <option key={d.id} value={d.id}>
-           {d.name}
-         </option>
+          <option key={d.id} value={d.id}>
+            {d.name}
+          </option>
         ))}
       </select>
       <p>
-        <button onClick={dodajMecz} disabled={druzyny.length < 2}>
-          Zapisz mecz
+        <button
+          onClick={dodajMecz}
+          disabled={
+            !aktywnaKolejka ||
+            aktywnaKolejka.status !== 'open' ||
+            druzyny.length < 2
+          }
+        >
+          Zapisz mecz w kolejce
         </button>
       </p>
-      <h2>Rozegrane mecze</h2>
-      {mecze.length === 0 && <p>Brak zapisanych meczów.</p>}
+
+      <h2>Mecze wybranej kolejki</h2>
+      {!aktywnaKolejka && <p>Wybierz kolejkę, aby zobaczyć jej mecze.</p>}
+      {aktywnaKolejka && meczeAktywnejKolejki.length === 0 && (
+        <p>Brak meczów w tej kolejce.</p>
+      )}
       <ul>
-      {mecze.map((mecz) => (
-  <li key={mecz.id}>
-    {druzyny.find((d) => d.id === mecz.homeTeamId)?.name}
-    {' '}
-    {mecz.homeScore} : {mecz.awayScore}
-    {' '}
-    {druzyny.find((d) => d.id === mecz.awayTeamId)?.name}
-  </li>
-))}
+        {meczeAktywnejKolejki.map((mecz) => (
+          <li key={mecz.id}>
+            {druzyny.find((d) => d.id === mecz.homeTeamId)?.name}
+            {' '}
+            {mecz.homeScore} : {mecz.awayScore}
+            {' '}
+            {druzyny.find((d) => d.id === mecz.awayTeamId)?.name}
+          </li>
+        ))}
       </ul>
+
       <h2>Tabela ligowa</h2>
       <table>
         <thead>
@@ -633,6 +825,49 @@ function App() {
           ))}
         </tbody>
       </table>
+
+      <h2>Historia tabeli po kolejkach</h2>
+      {aktywneDane.standingsHistory.length === 0 && (
+        <p>Nie zapisano jeszcze żadnej historycznej tabeli.</p>
+      )}
+      {aktywneDane.standingsHistory
+        .slice()
+        .sort((a, b) => a.roundNumber - b.roundNumber)
+        .map((snapshot) => (
+          <section key={snapshot.id}>
+            <h3>Kolejka {snapshot.roundNumber}</h3>
+            <table>
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Drużyna</th>
+                  <th>M</th>
+                  <th>W</th>
+                  <th>R</th>
+                  <th>P</th>
+                  <th>Bramki</th>
+                  <th>+/-</th>
+                  <th>Pkt</th>
+                </tr>
+              </thead>
+              <tbody>
+                {snapshot.standings.map((pozycja, index) => (
+                  <tr key={pozycja.teamId}>
+                    <td>{index + 1}</td>
+                    <td>{pozycja.nazwa}</td>
+                    <td>{pozycja.mecze}</td>
+                    <td>{pozycja.zwyciestwa}</td>
+                    <td>{pozycja.remisy}</td>
+                    <td>{pozycja.porazki}</td>
+                    <td>{pozycja.goleZdobyte}:{pozycja.goleStracone}</td>
+                    <td>{pozycja.goleZdobyte - pozycja.goleStracone}</td>
+                    <td>{pozycja.punkty}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </section>
+        ))}
     </main>
   );
 }
