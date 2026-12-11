@@ -11,7 +11,7 @@ import type {
   RoundStandingSnapshot,
 } from './types';
 
-type AutomaticPairingMode = 'standings_order' | 'swiss';
+type AutomaticPairingMode = 'random' | 'standings_order' | 'swiss';
 
 type MatchPair = {
   homeTeamId: string;
@@ -34,6 +34,14 @@ function createAutomaticPairings(
     .map((standing) => teamById.get(standing.teamId))
     .filter((team): team is Team => Boolean(team));
 
+  // W trybie losowym mieszamy kolejność wszystkich drużyn przed dobieraniem par.
+  if (mode === 'random') {
+    for (let i = orderedTeams.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [orderedTeams[i], orderedTeams[j]] = [orderedTeams[j], orderedTeams[i]];
+    }
+  }
+
   const rankByTeamId = new Map(
     standings.map((standing, index) => [standing.teamId, index])
   );
@@ -50,11 +58,25 @@ function createAutomaticPairings(
   const teamsToPair = [...orderedTeams];
 
   if (teamsToPair.length % 2 !== 0) {
-    // Przy nieparzystej liczbie drużyn pauzuje najniżej sklasyfikowana
-    // drużyna, która nie miała pauzy w poprzedniej kolejce.
-    const byeCandidate = [...teamsToPair]
-      .reverse()
-      .find((team) => !previousByeTeamIds.has(team.id)) ?? teamsToPair[teamsToPair.length - 1];
+    let byeCandidate: Team;
+
+    if (mode === 'random') {
+      // Losowa pauza, ale w pierwszej kolejności wybieramy drużynę,
+      // która nie pauzowała w bezpośrednio poprzedniej kolejce.
+      const candidatesWithoutPreviousBye = teamsToPair.filter(
+        (team) => !previousByeTeamIds.has(team.id)
+      );
+      const candidates = candidatesWithoutPreviousBye.length > 0
+        ? candidatesWithoutPreviousBye
+        : teamsToPair;
+      byeCandidate = candidates[Math.floor(Math.random() * candidates.length)];
+    } else {
+      // W pozostałych trybach pauzuje najniżej sklasyfikowana drużyna,
+      // która nie miała pauzy w poprzedniej kolejce.
+      byeCandidate = [...teamsToPair]
+        .reverse()
+        .find((team) => !previousByeTeamIds.has(team.id)) ?? teamsToPair[teamsToPair.length - 1];
+    }
 
     byeTeamId = byeCandidate.id;
     teamsToPair.splice(
@@ -75,31 +97,42 @@ function createAutomaticPairings(
     const firstRank = rankByTeamId.get(firstTeam.id) ?? 0;
     const firstPoints = pointsByTeamId.get(firstTeam.id) ?? 0;
 
-    const candidates = remainingTeams.slice(1).sort((teamA, teamB) => {
-      const rankA = rankByTeamId.get(teamA.id) ?? 0;
-      const rankB = rankByTeamId.get(teamB.id) ?? 0;
+    const candidates = remainingTeams.slice(1);
 
-      if (mode === 'standings_order') {
+    if (mode === 'random') {
+      // Losujemy kolejność możliwych przeciwników. Dalej odrzucamy pary
+      // z poprzedniej kolejki i szukamy innego poprawnego układu.
+      for (let i = candidates.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [candidates[i], candidates[j]] = [candidates[j], candidates[i]];
+      }
+    } else {
+      candidates.sort((teamA, teamB) => {
+        const rankA = rankByTeamId.get(teamA.id) ?? 0;
+        const rankB = rankByTeamId.get(teamB.id) ?? 0;
+
+        if (mode === 'standings_order') {
+          return (
+            Math.abs(rankA - firstRank) - Math.abs(rankB - firstRank) ||
+            rankA - rankB
+          );
+        }
+
+        // System szwajcarski: najpierw przeciwnicy z taką samą liczbą punktów.
+        // W obrębie grupy punktowej najwyższe miejsce łączy się z niższym.
+        const pointsA = pointsByTeamId.get(teamA.id) ?? 0;
+        const pointsB = pointsByTeamId.get(teamB.id) ?? 0;
+        const differenceA = Math.abs(firstPoints - pointsA);
+        const differenceB = Math.abs(firstPoints - pointsB);
+
+        if (differenceA !== differenceB) return differenceA - differenceB;
+        if (differenceA === 0 && differenceB === 0) return rankB - rankA;
         return (
           Math.abs(rankA - firstRank) - Math.abs(rankB - firstRank) ||
           rankA - rankB
         );
-      }
-
-      // System szwajcarski: najpierw przeciwnicy z taką samą liczbą punktów.
-      // W obrębie grupy punktowej najwyższe miejsce łączy się z niższym.
-      const pointsA = pointsByTeamId.get(teamA.id) ?? 0;
-      const pointsB = pointsByTeamId.get(teamB.id) ?? 0;
-      const differenceA = Math.abs(firstPoints - pointsA);
-      const differenceB = Math.abs(firstPoints - pointsB);
-
-      if (differenceA !== differenceB) return differenceA - differenceB;
-      if (differenceA === 0 && differenceB === 0) return rankB - rankA;
-      return (
-        Math.abs(rankA - firstRank) - Math.abs(rankB - firstRank) ||
-        rankA - rankB
-      );
-    });
+      });
+    }
 
     for (const opponent of candidates) {
       if (previousPairKeys.has(getPairKey(firstTeam.id, opponent.id))) {
@@ -250,6 +283,25 @@ function App() {
         mecz.awayScore !== null
     )
   );
+
+  const kolejkiGrupowe = rundy
+    .filter((kolejka) => kolejka.phase === 'group')
+    .sort((a, b) => a.number - b.number);
+
+  const wszystkieKolejkiGrupoweZamkniete =
+    kolejkiGrupowe.length > 0 &&
+    kolejkiGrupowe.every((kolejka) => kolejka.status === 'closed') &&
+    !otwartaKolejkaGrupowa;
+
+  const moznaZakonczycFazeGrupowa =
+    turniej.status === 'group_stage' &&
+    wszystkieKolejkiGrupoweZamkniete &&
+    druzyny.length >= turniej.playoffTeamCount;
+
+  const moznaZakonczycTurniej =
+    turniej.status === 'group_stage' &&
+    wszystkieKolejkiGrupoweZamkniete &&
+    druzyny.length > 0;
 
   const [nazwa, setNazwa] = useState('');
   const [nazwaNowegoTurnieju, setNazwaNowegoTurnieju] = useState('');
@@ -406,48 +458,26 @@ function App() {
     };
 
     if (trybParowania !== 'manual') {
-      let nowePary: MatchPair[] = [];
+      const poprzednieMecze = poprzedniaKolejka
+        ? mecze.filter((mecz) => mecz.roundId === poprzedniaKolejka.id)
+        : [];
+      const druzynyZagranePoprzednio = new Set(
+        poprzednieMecze.flatMap((mecz) => [mecz.homeTeamId, mecz.awayTeamId])
+      );
+      const druzynyPauzujacePoprzednio = new Set(
+        druzyny
+          .filter((druzyna) => !druzynyZagranePoprzednio.has(druzyna.id))
+          .map((druzyna) => druzyna.id)
+      );
 
-      if (trybParowania === 'random') {
-        const potasowaneDruzyny = [...druzyny];
-
-        // Tasowanie Fishera-Yatesa.
-        for (let i = potasowaneDruzyny.length - 1; i > 0; i--) {
-          const j = Math.floor(Math.random() * (i + 1));
-          [potasowaneDruzyny[i], potasowaneDruzyny[j]] = [
-            potasowaneDruzyny[j],
-            potasowaneDruzyny[i],
-          ];
-        }
-
-        for (let i = 0; i + 1 < potasowaneDruzyny.length; i += 2) {
-          nowePary.push({
-            homeTeamId: potasowaneDruzyny[i].id,
-            awayTeamId: potasowaneDruzyny[i + 1].id,
-          });
-        }
-      } else {
-        const poprzednieMecze = poprzedniaKolejka
-          ? mecze.filter((mecz) => mecz.roundId === poprzedniaKolejka.id)
-          : [];
-        const druzynyZagranePoprzednio = new Set(
-          poprzednieMecze.flatMap((mecz) => [mecz.homeTeamId, mecz.awayTeamId])
-        );
-        const druzynyPauzujacePoprzednio = new Set(
-          druzyny
-            .filter((druzyna) => !druzynyZagranePoprzednio.has(druzyna.id))
-            .map((druzyna) => druzyna.id)
-        );
-
-        const wynikParowania = createAutomaticPairings(
-          druzyny,
-          tabela,
-          poprzednieMecze,
-          druzynyPauzujacePoprzednio,
-          trybParowania
-        );
-        nowePary = wynikParowania.pairs;
-      }
+      const wynikParowania = createAutomaticPairings(
+        druzyny,
+        tabela,
+        poprzednieMecze,
+        druzynyPauzujacePoprzednio,
+        trybParowania
+      );
+      const nowePary = wynikParowania.pairs;
 
       const noweMecze: Match[] = nowePary.map((para) => ({
         id: crypto.randomUUID(),
@@ -880,6 +910,62 @@ function App() {
     }));
   }
 
+
+  function zakonczFazeGrupowa() {
+    if (!moznaZakonczycFazeGrupowa) return;
+
+    const liczbaZakwalifikowanych = turniej.playoffTeamCount;
+    const potwierdzenie = window.confirm(
+      `Czy na pewno zakończyć fazę grupową i zakwalifikować ${liczbaZakwalifikowanych} drużyn do playoffów? Tej decyzji nie będzie można cofnąć.`
+    );
+    if (!potwierdzenie) return;
+
+    const teraz = new Date().toISOString();
+    const noweRozstawienie = tabela
+      .slice(0, liczbaZakwalifikowanych)
+      .map((pozycja, index) => ({
+        tournamentId: turniej.id,
+        teamId: pozycja.teamId,
+        seed: index + 1,
+      }));
+
+    aktualizujAktywnyTurniej((dane) => ({
+      ...dane,
+      playoffSeeds: noweRozstawienie,
+      tournament: {
+        ...dane.tournament,
+        status: 'playoff',
+        updatedAt: teraz,
+      },
+    }));
+
+    setSelectedRoundId('');
+    setWynikiEdycji({});
+  }
+
+  function zakonczTurniejNaPodstawieTabeli() {
+    if (!moznaZakonczycTurniej) return;
+
+    const zwyciezca = tabela[0]?.nazwa ?? 'Brak zwycięzcy';
+    const potwierdzenie = window.confirm(
+      `Czy na pewno zakończyć cały turniej na podstawie aktualnej tabeli? Zwycięzcą zostanie: ${zwyciezca}. Tej decyzji nie będzie można cofnąć.`
+    );
+    if (!potwierdzenie) return;
+
+    const teraz = new Date().toISOString();
+    aktualizujAktywnyTurniej((dane) => ({
+      ...dane,
+      tournament: {
+        ...dane.tournament,
+        status: 'completed',
+        updatedAt: teraz,
+      },
+    }));
+
+    setSelectedRoundId('');
+    setWynikiEdycji({});
+  }
+
   return (
     <main>
       <h1>Menadżer turniejów</h1>
@@ -945,6 +1031,18 @@ function App() {
 
       <p>
         Aktywny turniej: <strong>{turniej.name}</strong>
+      </p>
+      <p>
+        Status turnieju:{' '}
+        <strong>
+          {turniej.status === 'setup'
+            ? 'konfiguracja'
+            : turniej.status === 'group_stage'
+              ? 'faza grupowa'
+              : turniej.status === 'playoff'
+                ? 'playoff'
+                : 'zakończony'}
+        </strong>
       </p>
 
       <hr />
@@ -1019,6 +1117,7 @@ function App() {
                   )
                 }
               >
+                <option value="random">Losowe parowanie</option>
                 <option value="swiss">System szwajcarski</option>
                 <option value="standings_order">Według kolejności w tabeli (1–2, 3–4...)</option>
                 <option value="manual">Ręczne dodawanie meczów</option>
@@ -1050,6 +1149,90 @@ function App() {
         <p>
           Parowanie automatyczne oraz tryb ręczny unikają powtórzenia meczu z bezpośrednio poprzedniej kolejki, jeśli istnieje inna możliwość.
         </p>
+      )}
+
+      {turniej.status === 'group_stage' && wszystkieKolejkiGrupoweZamkniete && (
+        <section>
+          <h2>Zakończenie fazy grupowej</h2>
+          <p>
+            Wszystkie utworzone kolejki fazy grupowej są zamknięte. Możesz zakończyć cały turniej na podstawie tabeli albo zakwalifikować najlepsze drużyny do playoffów.
+          </p>
+          <p>
+            Liczba drużyn zgłoszonych do turnieju: {druzyny.length}. Liczba miejsc w playoffach: {turniej.playoffTeamCount}.
+          </p>
+          <button
+            onClick={zakonczFazeGrupowa}
+            disabled={!moznaZakonczycFazeGrupowa}
+          >
+            Zakończ fazę grupową i przejdź do playoffów
+          </button>{' '}
+          <button
+            onClick={zakonczTurniejNaPodstawieTabeli}
+            disabled={!moznaZakonczycTurniej}
+          >
+            Zakończ cały turniej na podstawie tabeli
+          </button>
+          {druzyny.length < turniej.playoffTeamCount && (
+            <p role="alert">
+              Nie można rozpocząć playoffów: do awansu wybrano {turniej.playoffTeamCount} drużyn, ale zgłoszono tylko {druzyny.length}. Możesz zakończyć turniej na podstawie tabeli albo dodać brakujące drużyny przed rozpoczęciem fazy grupowej kolejnego turnieju.
+            </p>
+          )}
+          <p>
+            Po zakończeniu fazy grupowej nie będzie można zmieniać jej kolejek ani wyników. Rozstawienie drużyn zostanie zapisane na podstawie końcowej tabeli.
+          </p>
+        </section>
+      )}
+
+      {turniej.status === 'playoff' && (
+        <section>
+          <h2>Faza playoff</h2>
+          <p>
+            Faza grupowa została zakończona. Poniżej zapisano rozstawienie drużyn awansujących do playoffów.
+          </p>
+          <p>
+            Drabinka i rozgrywanie meczów playoff zostaną dodane w kolejnym etapie.
+          </p>
+          <table>
+            <thead>
+              <tr>
+                <th>Rozstawienie</th>
+                <th>Drużyna</th>
+                <th>Punkty</th>
+              </tr>
+            </thead>
+            <tbody>
+              {aktywneDane.playoffSeeds
+                .slice()
+                .sort((a, b) => a.seed - b.seed)
+                .map((seed) => {
+                  const druzyna = druzyny.find((pozycja) => pozycja.id === seed.teamId);
+                  const pozycjaWTabeli = tabela.find((pozycja) => pozycja.teamId === seed.teamId);
+
+                  return (
+                    <tr key={seed.teamId}>
+                      <td>{seed.seed}</td>
+                      <td>{druzyna?.name ?? 'Nieznana drużyna'}</td>
+                      <td>{pozycjaWTabeli?.punkty ?? 0}</td>
+                    </tr>
+                  );
+                })}
+            </tbody>
+          </table>
+        </section>
+      )}
+
+      {turniej.status === 'completed' && (
+        <section>
+          <h2>Turniej zakończony</h2>
+          <p>
+            Turniej zakończono na podstawie końcowej tabeli fazy grupowej.
+          </p>
+          {tabela[0] && (
+            <p>
+              Zwycięzca turnieju: <strong>{tabela[0].nazwa}</strong>.
+            </p>
+          )}
+        </section>
       )}
 
       <p>
