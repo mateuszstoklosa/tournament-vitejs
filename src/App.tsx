@@ -175,6 +175,36 @@ function createAutomaticPairings(
   return { pairs, byeTeamId };
 }
 
+function getPlayoffWinnerTeamId(match: Match): string | null {
+  if (match.homeScore === null || match.awayScore === null) return null;
+
+  if (match.homeScore > match.awayScore) return match.homeTeamId;
+  if (match.awayScore > match.homeScore) return match.awayTeamId;
+
+  if (match.winnerTeamId === match.homeTeamId || match.winnerTeamId === match.awayTeamId) {
+    return match.winnerTeamId;
+  }
+
+  return null;
+}
+
+function getPlayoffRoundLabel(teamCount: number): string {
+  switch (teamCount) {
+    case 32:
+      return '1/16 finału';
+    case 16:
+      return '1/8 finału';
+    case 8:
+      return 'Ćwierćfinały';
+    case 4:
+      return 'Półfinały';
+    case 2:
+      return 'Finał';
+    default:
+      return `Runda playoff (${teamCount} drużyn)`;
+  }
+}
+
 function App() {
   const [selectedTournamentId, setSelectedTournamentId] = useState<string>(
     () => crypto.randomUUID()
@@ -186,7 +216,7 @@ function App() {
     AutomaticPairingMode | 'manual'
   >('swiss');
   const [wynikiEdycji, setWynikiEdycji] = useState<
-    Record<string, { gospodarze: string; goscie: string }>
+    Record<string, { gospodarze: string; goscie: string; zwyciezca: string }>
   >({});
 
   const [turnieje, setTurnieje] = useState<TournamentData[]>(() => {
@@ -222,6 +252,19 @@ function App() {
   const druzyny = aktywneDane.teams;
   const mecze = aktywneDane.matches;
   const rundy = aktywneDane.rounds;
+  const meczeGrupowe = mecze.filter((mecz) =>
+    rundy.some((kolejka) => kolejka.id === mecz.roundId && kolejka.phase === 'group')
+  );
+  const rundyPlayoff = rundy
+    .filter((kolejka) => kolejka.phase === 'playoff')
+    .sort((a, b) => a.number - b.number);
+  const ostatniaRundaPlayoff = rundyPlayoff[rundyPlayoff.length - 1] ?? null;
+  const meczeOstatniejRundyPlayoff = ostatniaRundaPlayoff
+    ? mecze.filter((mecz) => mecz.roundId === ostatniaRundaPlayoff.id)
+    : [];
+  const zwyciezcyOstatniejRundyPlayoff = meczeOstatniejRundyPlayoff
+    .map(getPlayoffWinnerTeamId)
+    .filter((teamId): teamId is string => Boolean(teamId));
 
   const aktywnaKolejka = rundy.find(
     (kolejka) => kolejka.id === selectedRoundId
@@ -272,8 +315,11 @@ function App() {
     );
   }
 
+  const czyAktywnaRundaPlayoff = aktywnaKolejka?.phase === 'playoff';
+
   const moznaZamknacAktywnaKolejke = Boolean(
     aktywnaKolejka &&
+    aktywnaKolejka.phase === 'group' &&
     aktywnaKolejka.status === 'open' &&
     meczeAktywnejKolejki.length > 0 &&
     meczeAktywnejKolejki.every(
@@ -283,6 +329,30 @@ function App() {
         mecz.awayScore !== null
     )
   );
+
+  const moznaZamknacAktywnaRundePlayoff = Boolean(
+    aktywnaKolejka &&
+    aktywnaKolejka.phase === 'playoff' &&
+    aktywnaKolejka.status === 'open' &&
+    meczeAktywnejKolejki.length > 0 &&
+    meczeAktywnejKolejki.every(
+      (mecz) =>
+        mecz.status === 'completed' &&
+        getPlayoffWinnerTeamId(mecz) !== null
+    )
+  );
+
+  const moznaUtworzycPierwszaRundePlayoff =
+    turniej.status === 'playoff' &&
+    rundyPlayoff.length === 0 &&
+    aktywneDane.playoffSeeds.length === turniej.playoffTeamCount;
+
+  const moznaUtworzycKolejnaRundePlayoff =
+    turniej.status === 'playoff' &&
+    Boolean(ostatniaRundaPlayoff) &&
+    ostatniaRundaPlayoff?.status === 'closed' &&
+    zwyciezcyOstatniejRundyPlayoff.length === meczeOstatniejRundyPlayoff.length &&
+    zwyciezcyOstatniejRundyPlayoff.length >= 2;
 
   const kolejkiGrupowe = rundy
     .filter((kolejka) => kolejka.phase === 'group')
@@ -644,6 +714,7 @@ function App() {
       const obecnyWynik = poprzednie[mecz.id] ?? {
         gospodarze: mecz.homeScore === null ? '' : String(mecz.homeScore),
         goscie: mecz.awayScore === null ? '' : String(mecz.awayScore),
+        zwyciezca: mecz.winnerTeamId ?? '',
       };
 
       return {
@@ -652,6 +723,21 @@ function App() {
           ...obecnyWynik,
           [pole]: wartosc,
         },
+      };
+    });
+  }
+
+  function zmienZwyciezceEdycji(mecz: Match, teamId: string) {
+    setWynikiEdycji((poprzednie) => {
+      const obecnyWynik = poprzednie[mecz.id] ?? {
+        gospodarze: mecz.homeScore === null ? '' : String(mecz.homeScore),
+        goscie: mecz.awayScore === null ? '' : String(mecz.awayScore),
+        zwyciezca: mecz.winnerTeamId ?? '',
+      };
+
+      return {
+        ...poprzednie,
+        [mecz.id]: { ...obecnyWynik, zwyciezca: teamId },
       };
     });
   }
@@ -667,6 +753,7 @@ function App() {
     const wpisanyWynik = wynikiEdycji[meczId] ?? {
       gospodarze: mecz.homeScore === null ? '' : String(mecz.homeScore),
       goscie: mecz.awayScore === null ? '' : String(mecz.awayScore),
+      zwyciezca: mecz.winnerTeamId ?? '',
     };
 
     if (wpisanyWynik.gospodarze.trim() === '' || wpisanyWynik.goscie.trim() === '') {
@@ -683,6 +770,19 @@ function App() {
       wynikGosci < 0
     ) return;
 
+    const czyPlayoff = aktywnaKolejka.phase === 'playoff';
+    const czyRemis = wynikGospodarzy === wynikGosci;
+    const zwyciezca = czyPlayoff && czyRemis
+      ? wpisanyWynik.zwyciezca
+      : '';
+
+    if (
+      czyPlayoff &&
+      czyRemis &&
+      zwyciezca !== mecz.homeTeamId &&
+      zwyciezca !== mecz.awayTeamId
+    ) return;
+
     setMecze((poprzednie) =>
       poprzednie.map((pozycja) =>
         pozycja.id === meczId
@@ -690,6 +790,7 @@ function App() {
               ...pozycja,
               homeScore: wynikGospodarzy,
               awayScore: wynikGosci,
+              winnerTeamId: czyPlayoff && czyRemis ? zwyciezca : null,
               status: 'completed',
             }
           : pozycja
@@ -715,7 +816,7 @@ function App() {
     punkty: 0,
   };
 
-  for (const mecz of mecze) {
+  for (const mecz of meczeGrupowe) {
     if (
       mecz.status !== 'completed' ||
       mecz.homeScore === null ||
@@ -766,7 +867,7 @@ function App() {
       const zespoly = new Set(grupa.map((d) => d.teamId));
       let punkty = 0;
     
-      for (const mecz of mecze) {
+      for (const mecz of meczeGrupowe) {
         if (
           mecz.status !== 'completed' ||
           mecz.homeScore === null ||
@@ -801,7 +902,7 @@ function App() {
     function procentWygranychPrzeciwnikow(teamId: string) {
       const przeciwnicy = [
         ...new Set(
-          mecze
+          meczeGrupowe
             .filter(
               (m) =>
                 m.status === 'completed' &&
@@ -818,7 +919,7 @@ function App() {
       if (przeciwnicy.length === 0) return 0;
     
       const procenty = przeciwnicy.map((przeciwnik) => {
-        const meczePrzeciwnika = mecze.filter(
+        const meczePrzeciwnika = meczeGrupowe.filter(
           (m) =>
             m.status === 'completed' &&
             m.homeScore !== null &&
@@ -940,6 +1041,139 @@ function App() {
     }));
 
     setSelectedRoundId('');
+    setWynikiEdycji({});
+  }
+
+  function utworzPierwszaRundePlayoff() {
+    if (!moznaUtworzycPierwszaRundePlayoff) return;
+
+    const rozstawienie = aktywneDane.playoffSeeds
+      .slice()
+      .sort((a, b) => a.seed - b.seed);
+    const teraz = new Date().toISOString();
+    const nowaRunda: Round = {
+      id: crypto.randomUUID(),
+      tournamentId: turniej.id,
+      phase: 'playoff',
+      number: 1,
+      pairingMode: 'playoff_reseeding',
+      status: 'open',
+    };
+
+    const noweMecze: Match[] = [];
+    for (let index = 0; index < rozstawienie.length / 2; index++) {
+      const wyzszeRozstawienie = rozstawienie[index];
+      const nizszeRozstawienie = rozstawienie[rozstawienie.length - 1 - index];
+
+      noweMecze.push({
+        id: crypto.randomUUID(),
+        roundId: nowaRunda.id,
+        homeTeamId: wyzszeRozstawienie.teamId,
+        awayTeamId: nizszeRozstawienie.teamId,
+        homeScore: null,
+        awayScore: null,
+        status: 'scheduled',
+        winnerTeamId: null,
+      });
+    }
+
+    aktualizujAktywnyTurniej((dane) => ({
+      ...dane,
+      rounds: [...dane.rounds, nowaRunda],
+      matches: [...dane.matches, ...noweMecze],
+      tournament: {
+        ...dane.tournament,
+        updatedAt: teraz,
+      },
+    }));
+    setSelectedRoundId(nowaRunda.id);
+    setWynikiEdycji({});
+  }
+
+  function utworzKolejnaRundePlayoff() {
+    if (!moznaUtworzycKolejnaRundePlayoff || !ostatniaRundaPlayoff) return;
+
+    const rozstawieniePoSeedzie = new Map(
+      aktywneDane.playoffSeeds.map((seed) => [seed.teamId, seed.seed])
+    );
+    const zwyciezcy = meczeOstatniejRundyPlayoff
+      .map(getPlayoffWinnerTeamId)
+      .filter((teamId): teamId is string => Boolean(teamId))
+      .sort(
+        (teamA, teamB) =>
+          (rozstawieniePoSeedzie.get(teamA) ?? Number.MAX_SAFE_INTEGER) -
+          (rozstawieniePoSeedzie.get(teamB) ?? Number.MAX_SAFE_INTEGER)
+      );
+
+    if (zwyciezcy.length < 2 || zwyciezcy.length % 2 !== 0) return;
+
+    const teraz = new Date().toISOString();
+    const nowaRunda: Round = {
+      id: crypto.randomUUID(),
+      tournamentId: turniej.id,
+      phase: 'playoff',
+      number: ostatniaRundaPlayoff.number + 1,
+      pairingMode: 'playoff_reseeding',
+      status: 'open',
+    };
+
+    const noweMecze: Match[] = [];
+    for (let index = 0; index < zwyciezcy.length / 2; index++) {
+      noweMecze.push({
+        id: crypto.randomUUID(),
+        roundId: nowaRunda.id,
+        homeTeamId: zwyciezcy[index],
+        awayTeamId: zwyciezcy[zwyciezcy.length - 1 - index],
+        homeScore: null,
+        awayScore: null,
+        status: 'scheduled',
+        winnerTeamId: null,
+      });
+    }
+
+    aktualizujAktywnyTurniej((dane) => ({
+      ...dane,
+      rounds: [...dane.rounds, nowaRunda],
+      matches: [...dane.matches, ...noweMecze],
+      tournament: {
+        ...dane.tournament,
+        updatedAt: teraz,
+      },
+    }));
+    setSelectedRoundId(nowaRunda.id);
+    setWynikiEdycji({});
+  }
+
+  function zamknijRundePlayoff() {
+    if (!aktywnaKolejka || !moznaZamknacAktywnaRundePlayoff) return;
+
+    const liczbaRundDoFinalu = Math.log2(turniej.playoffTeamCount);
+    const czyFinal = aktywnaKolejka.number >= liczbaRundDoFinalu &&
+      meczeAktywnejKolejki.length === 1;
+    const zwyciezcaFinalu = czyFinal
+      ? getPlayoffWinnerTeamId(meczeAktywnejKolejki[0])
+      : null;
+    const nazwaZwyciezcy = druzyny.find((druzyna) => druzyna.id === zwyciezcaFinalu)?.name;
+
+    const potwierdzenie = window.confirm(
+      czyFinal
+        ? `Czy na pewno zamknąć finał i zakończyć turniej? Zwycięzcą zostanie: ${nazwaZwyciezcy ?? 'nieznana drużyna'}.`
+        : 'Czy na pewno zamknąć tę rundę playoff? Po zamknięciu nie będzie można zmieniać jej wyników.'
+    );
+    if (!potwierdzenie) return;
+
+    const teraz = new Date().toISOString();
+    aktualizujAktywnyTurniej((dane) => ({
+      ...dane,
+      rounds: dane.rounds.map((runda) =>
+        runda.id === aktywnaKolejka.id ? { ...runda, status: 'closed' } : runda
+      ),
+      tournament: {
+        ...dane.tournament,
+        status: czyFinal ? 'completed' : 'playoff',
+        updatedAt: teraz,
+      },
+    }));
     setWynikiEdycji({});
   }
 
@@ -1183,21 +1417,18 @@ function App() {
         </section>
       )}
 
-      {turniej.status === 'playoff' && (
+      {(turniej.status === 'playoff' || aktywneDane.playoffSeeds.length > 0) && (
         <section>
           <h2>Faza playoff</h2>
           <p>
-            Faza grupowa została zakończona. Poniżej zapisano rozstawienie drużyn awansujących do playoffów.
-          </p>
-          <p>
-            Drabinka i rozgrywanie meczów playoff zostaną dodane w kolejnym etapie.
+            Rozstawienie pozostaje oparte na końcowej tabeli fazy grupowej. W każdej rundzie najwyżej rozstawiona pozostała drużyna gra z najniżej rozstawioną.
           </p>
           <table>
             <thead>
               <tr>
                 <th>Rozstawienie</th>
                 <th>Drużyna</th>
-                <th>Punkty</th>
+                <th>Punkty po fazie grupowej</th>
               </tr>
             </thead>
             <tbody>
@@ -1218,21 +1449,114 @@ function App() {
                 })}
             </tbody>
           </table>
+
+          {turniej.status === 'playoff' && moznaUtworzycPierwszaRundePlayoff && (
+            <p>
+              <button onClick={utworzPierwszaRundePlayoff}>
+                Utwórz pierwszą rundę playoff
+              </button>
+            </p>
+          )}
+
+          {rundyPlayoff.length === 0 && turniej.status === 'playoff' && (
+            <p>Po utworzeniu pierwszej rundy pojawią się mecze rozstawione według miejsc z fazy grupowej.</p>
+          )}
+
+          {rundyPlayoff.map((runda) => {
+            const meczeRundy = mecze.filter((mecz) => mecz.roundId === runda.id);
+            const liczbaDruzynWRundzie = turniej.playoffTeamCount / Math.pow(2, runda.number - 1);
+
+            return (
+              <section key={runda.id}>
+                <h3>{getPlayoffRoundLabel(liczbaDruzynWRundzie)}</h3>
+                <p>
+                  Status: <strong>{runda.status === 'open' ? 'otwarta' : 'zamknięta'}</strong>
+                </p>
+                <ol>
+                  {meczeRundy.map((mecz) => {
+                    const gospodarzMeczu = druzyny.find((druzyna) => druzyna.id === mecz.homeTeamId);
+                    const goscMeczu = druzyny.find((druzyna) => druzyna.id === mecz.awayTeamId);
+                    const zwyciezcaId = getPlayoffWinnerTeamId(mecz);
+                    const zwyciezca = druzyny.find((druzyna) => druzyna.id === zwyciezcaId);
+
+                    return (
+                      <li key={mecz.id}>
+                        {gospodarzMeczu?.name ?? 'Nieznana drużyna'}
+                        {' '}{mecz.homeScore ?? '–'} : {mecz.awayScore ?? '–'}{' '}
+                        {goscMeczu?.name ?? 'Nieznana drużyna'}
+                        {zwyciezca && (
+                          <strong> — awans: {zwyciezca.name}</strong>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ol>
+              </section>
+            );
+          })}
+
+          {turniej.status === 'playoff' && ostatniaRundaPlayoff?.status === 'open' && (
+            <p>Wybierz rundę playoff w polu poniżej, aby wpisać wyniki i ją zamknąć.</p>
+          )}
+
+          {turniej.status === 'playoff' && moznaUtworzycKolejnaRundePlayoff && (
+            <p>
+              <button onClick={utworzKolejnaRundePlayoff}>
+                Utwórz następną rundę playoff (ponowne rozstawienie)
+              </button>
+            </p>
+          )}
         </section>
       )}
 
       {turniej.status === 'completed' && (
         <section>
           <h2>Turniej zakończony</h2>
-          <p>
-            Turniej zakończono na podstawie końcowej tabeli fazy grupowej.
-          </p>
-          {tabela[0] && (
-            <p>
-              Zwycięzca turnieju: <strong>{tabela[0].nazwa}</strong>.
-            </p>
+          {aktywneDane.playoffSeeds.length > 0 ? (
+            <>
+              <p>Turniej został rozstrzygnięty w fazie playoff.</p>
+              {ostatniaRundaPlayoff && meczeOstatniejRundyPlayoff[0] && (
+                <p>
+                  Zwycięzca turnieju:{' '}
+                  <strong>
+                    {druzyny.find((druzyna) =>
+                      druzyna.id === getPlayoffWinnerTeamId(meczeOstatniejRundyPlayoff[0])
+                    )?.name ?? 'Nieznana drużyna'}
+                  </strong>.
+                </p>
+              )}
+            </>
+          ) : (
+            <>
+              <p>Turniej zakończono na podstawie końcowej tabeli fazy grupowej.</p>
+              {tabela[0] && (
+                <p>
+                  Zwycięzca turnieju: <strong>{tabela[0].nazwa}</strong>.
+                </p>
+              )}
+            </>
           )}
         </section>
+      )}
+
+      {rundyPlayoff.length > 0 && (
+        <p>
+          <label>
+            Wybrana runda playoff:{' '}
+            <select
+              value={aktywnaKolejka?.phase === 'playoff' ? selectedRoundId : ''}
+              onChange={(e) => wybierzKolejke(e.target.value)}
+            >
+              <option value="">Wybierz rundę playoff</option>
+              {rundyPlayoff.map((runda) => (
+                <option key={runda.id} value={runda.id}>
+                  {getPlayoffRoundLabel(turniej.playoffTeamCount / Math.pow(2, runda.number - 1))}
+                  {' '}({runda.status === 'open' ? 'otwarta' : 'zamknięta'})
+                </option>
+              ))}
+            </select>
+          </label>
+        </p>
       )}
 
       <p>
@@ -1266,7 +1590,9 @@ function App() {
               ? 'według kolejności w tabeli'
               : aktywnaKolejka.pairingMode === 'swiss'
                 ? 'system szwajcarski (punkty i pozycja w tabeli)'
-                : 'ręczne dodawanie meczów'}.
+                : aktywnaKolejka.pairingMode === 'playoff_reseeding'
+                  ? 'playoff – ponowne rozstawienie'
+                  : 'ręczne dodawanie meczów'}.
         </p>
       )}
 
@@ -1277,7 +1603,7 @@ function App() {
         </p>
       )}
 
-      {aktywnaKolejka?.status === 'open' && (
+      {aktywnaKolejka?.phase === 'group' && aktywnaKolejka.status === 'open' && (
         <div>
           <button
             onClick={zamknijAktywnaKolejke}
@@ -1294,8 +1620,30 @@ function App() {
         </div>
       )}
 
+      {aktywnaKolejka?.phase === 'playoff' && aktywnaKolejka.status === 'open' && (
+        <div>
+          <button
+            onClick={zamknijRundePlayoff}
+            disabled={!moznaZamknacAktywnaRundePlayoff}
+          >
+            {aktywnaKolejka.number >= Math.log2(turniej.playoffTeamCount)
+              ? 'Zamknij finał i zakończ turniej'
+              : 'Zamknij rundę playoff'}
+          </button>
+          {!moznaZamknacAktywnaRundePlayoff && (
+            <p>
+              Uzupełnij wyniki wszystkich meczów. Przy remisie wybierz drużynę, która awansuje po dogrywce lub rzutach karnych.
+            </p>
+          )}
+        </div>
+      )}
+
       <h2>Dodaj mecz</h2>
-      {czyAutomatyczneParowanie ? (
+      {czyAktywnaRundaPlayoff ? (
+        <p>
+          Mecze playoff są tworzone automatycznie na podstawie rozstawienia. Nie można dodawać dodatkowych par ręcznie.
+        </p>
+      ) : czyAutomatyczneParowanie ? (
         <p>
           Pary zostały utworzone automatycznie. Wpisz wyniki przy meczach poniżej.
         </p>
@@ -1382,7 +1730,7 @@ function App() {
         </>
       )}
 
-      <h2>Mecze wybranej kolejki</h2>
+      <h2>{czyAktywnaRundaPlayoff ? 'Mecze wybranej rundy playoff' : 'Mecze wybranej kolejki'}</h2>
       {!aktywnaKolejka && <p>Wybierz kolejkę, aby zobaczyć jej mecze.</p>}
       {aktywnaKolejka && meczeAktywnejKolejki.length === 0 && (
         <p>Brak meczów w tej kolejce.</p>
@@ -1419,6 +1767,29 @@ function App() {
             />
             {' '}
             {druzyny.find((d) => d.id === mecz.awayTeamId)?.name}
+            {' '}
+            {czyAktywnaRundaPlayoff &&
+              (wynikiEdycji[mecz.id]?.gospodarze ??
+                (mecz.homeScore === null ? '' : String(mecz.homeScore))) !== '' &&
+              (wynikiEdycji[mecz.id]?.goscie ??
+                (mecz.awayScore === null ? '' : String(mecz.awayScore))) !== '' &&
+              (wynikiEdycji[mecz.id]?.gospodarze ?? String(mecz.homeScore)) ===
+                (wynikiEdycji[mecz.id]?.goscie ?? String(mecz.awayScore)) && (
+                <select
+                  value={wynikiEdycji[mecz.id]?.zwyciezca ?? mecz.winnerTeamId ?? ''}
+                  onChange={(e) => zmienZwyciezceEdycji(mecz, e.target.value)}
+                  disabled={aktywnaKolejka?.status !== 'open'}
+                  aria-label="Zwycięzca meczu playoff po dogrywce lub rzutach karnych"
+                >
+                  <option value="">Wybierz zwycięzcę po dogrywce/karnych</option>
+                  <option value={mecz.homeTeamId}>
+                    {druzyny.find((druzyna) => druzyna.id === mecz.homeTeamId)?.name}
+                  </option>
+                  <option value={mecz.awayTeamId}>
+                    {druzyny.find((druzyna) => druzyna.id === mecz.awayTeamId)?.name}
+                  </option>
+                </select>
+              )}
             {' '}
             <button
               onClick={() => zapiszWynik(mecz.id)}
