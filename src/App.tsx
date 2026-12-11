@@ -181,6 +181,18 @@ function getPlayoffWinnerTeamId(match: Match): string | null {
   if (match.homeScore > match.awayScore) return match.homeTeamId;
   if (match.awayScore > match.homeScore) return match.awayTeamId;
 
+  if (
+    Number.isInteger(match.homePenaltyScore) &&
+    Number.isInteger(match.awayPenaltyScore) &&
+    match.homePenaltyScore !== match.awayPenaltyScore
+  ) {
+    return match.homePenaltyScore! > match.awayPenaltyScore!
+      ? match.homeTeamId
+      : match.awayTeamId;
+  }
+
+  // Backward compatibility for matches created by the previous version,
+  // where the winner was selected manually without storing the penalty score.
   if (match.winnerTeamId === match.homeTeamId || match.winnerTeamId === match.awayTeamId) {
     return match.winnerTeamId;
   }
@@ -216,7 +228,7 @@ function App() {
     AutomaticPairingMode | 'manual'
   >('swiss');
   const [wynikiEdycji, setWynikiEdycji] = useState<
-    Record<string, { gospodarze: string; goscie: string; zwyciezca: string }>
+    Record<string, { gospodarze: string; goscie: string; karneGospodarze: string; karneGoscie: string }>
   >({});
 
   const [turnieje, setTurnieje] = useState<TournamentData[]>(() => {
@@ -707,14 +719,15 @@ function App() {
 
   function zmienWynikEdycji(
     mecz: Match,
-    pole: 'gospodarze' | 'goscie',
+    pole: 'gospodarze' | 'goscie' | 'karneGospodarze' | 'karneGoscie',
     wartosc: string
   ) {
     setWynikiEdycji((poprzednie) => {
       const obecnyWynik = poprzednie[mecz.id] ?? {
         gospodarze: mecz.homeScore === null ? '' : String(mecz.homeScore),
         goscie: mecz.awayScore === null ? '' : String(mecz.awayScore),
-        zwyciezca: mecz.winnerTeamId ?? '',
+        karneGospodarze: mecz.homePenaltyScore == null ? '' : String(mecz.homePenaltyScore),
+        karneGoscie: mecz.awayPenaltyScore == null ? '' : String(mecz.awayPenaltyScore),
       };
 
       return {
@@ -723,21 +736,6 @@ function App() {
           ...obecnyWynik,
           [pole]: wartosc,
         },
-      };
-    });
-  }
-
-  function zmienZwyciezceEdycji(mecz: Match, teamId: string) {
-    setWynikiEdycji((poprzednie) => {
-      const obecnyWynik = poprzednie[mecz.id] ?? {
-        gospodarze: mecz.homeScore === null ? '' : String(mecz.homeScore),
-        goscie: mecz.awayScore === null ? '' : String(mecz.awayScore),
-        zwyciezca: mecz.winnerTeamId ?? '',
-      };
-
-      return {
-        ...poprzednie,
-        [mecz.id]: { ...obecnyWynik, zwyciezca: teamId },
       };
     });
   }
@@ -753,7 +751,8 @@ function App() {
     const wpisanyWynik = wynikiEdycji[meczId] ?? {
       gospodarze: mecz.homeScore === null ? '' : String(mecz.homeScore),
       goscie: mecz.awayScore === null ? '' : String(mecz.awayScore),
-      zwyciezca: mecz.winnerTeamId ?? '',
+      karneGospodarze: mecz.homePenaltyScore == null ? '' : String(mecz.homePenaltyScore),
+      karneGoscie: mecz.awayPenaltyScore == null ? '' : String(mecz.awayPenaltyScore),
     };
 
     if (wpisanyWynik.gospodarze.trim() === '' || wpisanyWynik.goscie.trim() === '') {
@@ -772,16 +771,31 @@ function App() {
 
     const czyPlayoff = aktywnaKolejka.phase === 'playoff';
     const czyRemis = wynikGospodarzy === wynikGosci;
-    const zwyciezca = czyPlayoff && czyRemis
-      ? wpisanyWynik.zwyciezca
-      : '';
+    let karneGospodarzy: number | null = null;
+    let karneGosci: number | null = null;
+    let zwyciezca: string | null = null;
 
-    if (
-      czyPlayoff &&
-      czyRemis &&
-      zwyciezca !== mecz.homeTeamId &&
-      zwyciezca !== mecz.awayTeamId
-    ) return;
+    if (czyPlayoff && czyRemis) {
+      if (
+        wpisanyWynik.karneGospodarze.trim() === '' ||
+        wpisanyWynik.karneGoscie.trim() === ''
+      ) return;
+
+      karneGospodarzy = Number(wpisanyWynik.karneGospodarze);
+      karneGosci = Number(wpisanyWynik.karneGoscie);
+
+      if (
+        !Number.isInteger(karneGospodarzy) ||
+        !Number.isInteger(karneGosci) ||
+        karneGospodarzy < 0 ||
+        karneGosci < 0 ||
+        karneGospodarzy === karneGosci
+      ) return;
+
+      zwyciezca = karneGospodarzy > karneGosci
+        ? mecz.homeTeamId
+        : mecz.awayTeamId;
+    }
 
     setMecze((poprzednie) =>
       poprzednie.map((pozycja) =>
@@ -790,7 +804,9 @@ function App() {
               ...pozycja,
               homeScore: wynikGospodarzy,
               awayScore: wynikGosci,
-              winnerTeamId: czyPlayoff && czyRemis ? zwyciezca : null,
+              homePenaltyScore: karneGospodarzy,
+              awayPenaltyScore: karneGosci,
+              winnerTeamId: zwyciezca,
               status: 'completed',
             }
           : pozycja
@@ -814,6 +830,9 @@ function App() {
     goleZdobyte: 0,
     goleStracone: 0,
     punkty: 0,
+    roznicaBramkowa: 0,
+    punktyBezposrednie: 0,
+    procentWygranychPrzeciwnikow: 0,
   };
 
   for (const mecz of meczeGrupowe) {
@@ -951,32 +970,28 @@ function App() {
       return procenty.reduce((suma, p) => suma + p, 0) / procenty.length;
     }
 
-  tabela.sort((a, b) => {
-    const podstawowe =
-      b.punkty - a.punkty ||
-      roznicaBramkowa(b) - roznicaBramkowa(a) ||
-      b.goleZdobyte - a.goleZdobyte;
-
-    if (podstawowe !== 0) return podstawowe;
-
+  // Wyliczanie wszystkich kryteriów dodatkowych, które są pokazywane w tabeli.
+  // Punkty H2H liczymy w grupie drużyn remisujących na wcześniejszych kryteriach.
+  for (const pozycja of tabela) {
     const grupa = tabela.filter(
       (d) =>
-        d.punkty === a.punkty &&
-        roznicaBramkowa(d) === roznicaBramkowa(a) &&
-        d.goleZdobyte === a.goleZdobyte
+        d.punkty === pozycja.punkty &&
+        roznicaBramkowa(d) === roznicaBramkowa(pozycja) &&
+        d.goleZdobyte === pozycja.goleZdobyte
     );
 
-    const bezposrednie =
-    punktyHeadToHead(b.teamId, grupa) -
-    punktyHeadToHead(a.teamId, grupa)
+    pozycja.roznicaBramkowa = roznicaBramkowa(pozycja);
+    pozycja.punktyBezposrednie = punktyHeadToHead(pozycja.teamId, grupa);
+    pozycja.procentWygranychPrzeciwnikow = procentWygranychPrzeciwnikow(pozycja.teamId);
+  }
 
-    if (bezposrednie !== 0) return bezposrednie;
-
-    return (
-      procentWygranychPrzeciwnikow(b.teamId) -
-      procentWygranychPrzeciwnikow(a.teamId)
-    );
-  });
+  tabela.sort((a, b) =>
+    b.punkty - a.punkty ||
+    (b.roznicaBramkowa ?? 0) - (a.roznicaBramkowa ?? 0) ||
+    b.goleZdobyte - a.goleZdobyte ||
+    (b.punktyBezposrednie ?? 0) - (a.punktyBezposrednie ?? 0) ||
+    (b.procentWygranychPrzeciwnikow ?? 0) - (a.procentWygranychPrzeciwnikow ?? 0)
+  );
 
   function zamknijAktywnaKolejke() {
     if (!aktywnaKolejka || !moznaZamknacAktywnaKolejke) return;
@@ -1420,6 +1435,7 @@ function App() {
       {(turniej.status === 'playoff' || aktywneDane.playoffSeeds.length > 0) && (
         <section>
           <h2>Faza playoff</h2>
+          <p>Jeśli mecz playoff zakończy się remisem, wpisz wynik rzutów karnych. Zwycięzca serii automatycznie awansuje.</p>
           <p>
             Rozstawienie pozostaje oparte na końcowej tabeli fazy grupowej. W każdej rundzie najwyżej rozstawiona pozostała drużyna gra z najniżej rozstawioną.
           </p>
@@ -1484,6 +1500,9 @@ function App() {
                         {gospodarzMeczu?.name ?? 'Nieznana drużyna'}
                         {' '}{mecz.homeScore ?? '–'} : {mecz.awayScore ?? '–'}{' '}
                         {goscMeczu?.name ?? 'Nieznana drużyna'}
+                        {mecz.homePenaltyScore != null && mecz.awayPenaltyScore != null && (
+                          <span> (karne {mecz.homePenaltyScore}:{mecz.awayPenaltyScore})</span>
+                        )}
                         {zwyciezca && (
                           <strong> — awans: {zwyciezca.name}</strong>
                         )}
@@ -1736,71 +1755,102 @@ function App() {
         <p>Brak meczów w tej kolejce.</p>
       )}
       <ul>
-        {meczeAktywnejKolejki.map((mecz) => (
-          <li key={mecz.id}>
-            {druzyny.find((d) => d.id === mecz.homeTeamId)?.name}
-            {' '}
-            <input
-              type="number"
-              min="0"
-              value={
-                wynikiEdycji[mecz.id]?.gospodarze ??
-                (mecz.homeScore === null ? '' : String(mecz.homeScore))
-              }
-              onChange={(e) =>
-                zmienWynikEdycji(mecz, 'gospodarze', e.target.value)
-              }
-              disabled={aktywnaKolejka?.status !== 'open'}
-              aria-label="Gole gospodarzy"
-            />
-            {' : '}
-            <input
-              type="number"
-              min="0"
-              value={
-                wynikiEdycji[mecz.id]?.goscie ??
-                (mecz.awayScore === null ? '' : String(mecz.awayScore))
-              }
-              onChange={(e) => zmienWynikEdycji(mecz, 'goscie', e.target.value)}
-              disabled={aktywnaKolejka?.status !== 'open'}
-              aria-label="Gole gości"
-            />
-            {' '}
-            {druzyny.find((d) => d.id === mecz.awayTeamId)?.name}
-            {' '}
-            {czyAktywnaRundaPlayoff &&
-              (wynikiEdycji[mecz.id]?.gospodarze ??
-                (mecz.homeScore === null ? '' : String(mecz.homeScore))) !== '' &&
-              (wynikiEdycji[mecz.id]?.goscie ??
-                (mecz.awayScore === null ? '' : String(mecz.awayScore))) !== '' &&
-              (wynikiEdycji[mecz.id]?.gospodarze ?? String(mecz.homeScore)) ===
-                (wynikiEdycji[mecz.id]?.goscie ?? String(mecz.awayScore)) && (
-                <select
-                  value={wynikiEdycji[mecz.id]?.zwyciezca ?? mecz.winnerTeamId ?? ''}
-                  onChange={(e) => zmienZwyciezceEdycji(mecz, e.target.value)}
-                  disabled={aktywnaKolejka?.status !== 'open'}
-                  aria-label="Zwycięzca meczu playoff po dogrywce lub rzutach karnych"
-                >
-                  <option value="">Wybierz zwycięzcę po dogrywce/karnych</option>
-                  <option value={mecz.homeTeamId}>
-                    {druzyny.find((druzyna) => druzyna.id === mecz.homeTeamId)?.name}
-                  </option>
-                  <option value={mecz.awayTeamId}>
-                    {druzyny.find((druzyna) => druzyna.id === mecz.awayTeamId)?.name}
-                  </option>
-                </select>
+        {meczeAktywnejKolejki.map((mecz) => {
+          const wynikMeczu = wynikiEdycji[mecz.id] ?? {
+            gospodarze: mecz.homeScore === null ? '' : String(mecz.homeScore),
+            goscie: mecz.awayScore === null ? '' : String(mecz.awayScore),
+            karneGospodarze: mecz.homePenaltyScore == null ? '' : String(mecz.homePenaltyScore),
+            karneGoscie: mecz.awayPenaltyScore == null ? '' : String(mecz.awayPenaltyScore),
+          };
+          const goleGospodarzyWpisane = wynikMeczu.gospodarze.trim() !== '';
+          const goleGosciWpisane = wynikMeczu.goscie.trim() !== '';
+          const poprawnyWynikMeczu =
+            goleGospodarzyWpisane &&
+            goleGosciWpisane &&
+            Number.isInteger(Number(wynikMeczu.gospodarze)) &&
+            Number.isInteger(Number(wynikMeczu.goscie)) &&
+            Number(wynikMeczu.gospodarze) >= 0 &&
+            Number(wynikMeczu.goscie) >= 0;
+          const czyRemisPlayoff =
+            czyAktywnaRundaPlayoff &&
+            poprawnyWynikMeczu &&
+            Number(wynikMeczu.gospodarze) === Number(wynikMeczu.goscie);
+          const karneWpisane =
+            wynikMeczu.karneGospodarze.trim() !== '' &&
+            wynikMeczu.karneGoscie.trim() !== '';
+          const poprawnyWynikKarnych =
+            karneWpisane &&
+            Number.isInteger(Number(wynikMeczu.karneGospodarze)) &&
+            Number.isInteger(Number(wynikMeczu.karneGoscie)) &&
+            Number(wynikMeczu.karneGospodarze) >= 0 &&
+            Number(wynikMeczu.karneGoscie) >= 0 &&
+            Number(wynikMeczu.karneGospodarze) !== Number(wynikMeczu.karneGoscie);
+          const moznaZapisacWynik =
+            poprawnyWynikMeczu && (!czyRemisPlayoff || poprawnyWynikKarnych);
+
+          return (
+            <li key={mecz.id}>
+              {druzyny.find((d) => d.id === mecz.homeTeamId)?.name}
+              {' '}
+              <input
+                type="number"
+                min="0"
+                value={wynikMeczu.gospodarze}
+                onChange={(e) => zmienWynikEdycji(mecz, 'gospodarze', e.target.value)}
+                disabled={aktywnaKolejka?.status !== 'open'}
+                aria-label="Gole gospodarzy"
+              />
+              {' : '}
+              <input
+                type="number"
+                min="0"
+                value={wynikMeczu.goscie}
+                onChange={(e) => zmienWynikEdycji(mecz, 'goscie', e.target.value)}
+                disabled={aktywnaKolejka?.status !== 'open'}
+                aria-label="Gole gości"
+              />
+              {' '}
+              {druzyny.find((d) => d.id === mecz.awayTeamId)?.name}
+
+              {czyRemisPlayoff && (
+                <span>
+                  {' '}Karne (gospodarze : goście): {' '}
+                  <input
+                    type="number"
+                    min="0"
+                    value={wynikMeczu.karneGospodarze}
+                    onChange={(e) => zmienWynikEdycji(mecz, 'karneGospodarze', e.target.value)}
+                    disabled={aktywnaKolejka?.status !== 'open'}
+                    aria-label="Gole gospodarzy w rzutach karnych"
+                  />
+                  {' : '}
+                  <input
+                    type="number"
+                    min="0"
+                    value={wynikMeczu.karneGoscie}
+                    onChange={(e) => zmienWynikEdycji(mecz, 'karneGoscie', e.target.value)}
+                    disabled={aktywnaKolejka?.status !== 'open'}
+                    aria-label="Gole gości w rzutach karnych"
+                  />
+                </span>
               )}
-            {' '}
-            <button
-              onClick={() => zapiszWynik(mecz.id)}
-              disabled={aktywnaKolejka?.status !== 'open'}
-            >
-              {mecz.status === 'completed' ? 'Zaktualizuj wynik' : 'Zapisz wynik'}
-            </button>
-            {' '}
-            <span>{mecz.status === 'completed' ? 'wynik zapisany' : 'oczekuje na wynik'}</span>
-          </li>
-        ))}
+
+              {czyRemisPlayoff && !poprawnyWynikKarnych && (
+                <p>Podaj wynik rzutów karnych. Wyniki muszą być różne i nie mogą być ujemne.</p>
+              )}
+
+              {' '}
+              <button
+                onClick={() => zapiszWynik(mecz.id)}
+                disabled={aktywnaKolejka?.status !== 'open' || !moznaZapisacWynik}
+              >
+                {mecz.status === 'completed' ? 'Zaktualizuj wynik' : 'Zapisz wynik'}
+              </button>
+              {' '}
+              <span>{mecz.status === 'completed' ? 'wynik zapisany' : 'oczekuje na wynik'}</span>
+            </li>
+          );
+        })}
       </ul>
 
       <h2>Tabela ligowa</h2>
@@ -1816,6 +1866,8 @@ function App() {
             <th>Bramki</th>
             <th>+/-</th>
             <th>Pkt</th>
+            <th>H2H pkt</th>
+            <th>OWP %</th>
           </tr>
         </thead>
 
@@ -1831,12 +1883,24 @@ function App() {
               <td>
                 {druzyna.goleZdobyte}:{druzyna.goleStracone}
               </td>
-              <td>{druzyna.goleZdobyte - druzyna.goleStracone}</td>
+              <td>{druzyna.roznicaBramkowa ?? (druzyna.goleZdobyte - druzyna.goleStracone)}</td>
               <td>{druzyna.punkty}</td>
+              <td>{druzyna.punktyBezposrednie ?? '—'}</td>
+              <td>{((druzyna.procentWygranychPrzeciwnikow ?? 0) * 100).toFixed(1)}%</td>
             </tr>
           ))}
         </tbody>
       </table>
+      <p>
+        Kolejność klasyfikacji: punkty, różnica bramek, gole zdobyte, punkty w bezpośrednich
+        meczach między drużynami remisującymi na wcześniejszych kryteriach, a następnie
+        procent wygranych przeciwników (OWP).
+      </p>
+      <p>
+        H2H pkt oznacza punkty zdobyte w bezpośrednich meczach z drużynami remisującymi
+        na wcześniejszych kryteriach. OWP to średni procent wygranych przeciwników;
+        remis liczy się jako pół wygranej, a mecze przeciwko ocenianej drużynie są pomijane.
+      </p>
 
       <h2>Historia tabeli po kolejkach</h2>
       {aktywneDane.standingsHistory.length === 0 && (
@@ -1860,6 +1924,8 @@ function App() {
                   <th>Bramki</th>
                   <th>+/-</th>
                   <th>Pkt</th>
+                  <th>H2H pkt</th>
+                  <th>OWP %</th>
                 </tr>
               </thead>
               <tbody>
@@ -1872,8 +1938,12 @@ function App() {
                     <td>{pozycja.remisy}</td>
                     <td>{pozycja.porazki}</td>
                     <td>{pozycja.goleZdobyte}:{pozycja.goleStracone}</td>
-                    <td>{pozycja.goleZdobyte - pozycja.goleStracone}</td>
+                    <td>{pozycja.roznicaBramkowa ?? (pozycja.goleZdobyte - pozycja.goleStracone)}</td>
                     <td>{pozycja.punkty}</td>
+                    <td>{pozycja.punktyBezposrednie ?? '—'}</td>
+                    <td>{pozycja.procentWygranychPrzeciwnikow === undefined
+                      ? '—'
+                      : `${(pozycja.procentWygranychPrzeciwnikow * 100).toFixed(1)}%`}</td>
                   </tr>
                 ))}
               </tbody>
