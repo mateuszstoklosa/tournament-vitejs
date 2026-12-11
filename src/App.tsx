@@ -3,6 +3,9 @@ import './App.css';
 import type {
   Team,
   Match,
+  Player,
+  GoalEvent,
+  MatchDetailedStats,
   Tournament,
   TeamStanding,
   Round,
@@ -16,6 +19,20 @@ type AutomaticPairingMode = 'random' | 'standings_order' | 'swiss';
 type MatchPair = {
   homeTeamId: string;
   awayTeamId: string;
+};
+
+type GoalEventDraft = {
+  teamId: string;
+  playerId: string;
+  isOwnGoal: boolean;
+  assistPlayerId: string;
+};
+
+type MatchStatsDraft = {
+  manOfTheMatchPlayerId: string;
+  homeCleanSheetGoalkeeperPlayerId: string;
+  awayCleanSheetGoalkeeperPlayerId: string;
+  goals: GoalEventDraft[];
 };
 
 function getPairKey(teamAId: string, teamBId: string) {
@@ -230,6 +247,8 @@ function App() {
   const [wynikiEdycji, setWynikiEdycji] = useState<
     Record<string, { gospodarze: string; goscie: string; karneGospodarze: string; karneGoscie: string }>
   >({});
+  const [nowiZawodnicy, setNowiZawodnicy] = useState<Record<string, string>>({});
+  const [szczegolyEdycji, setSzczegolyEdycji] = useState<Record<string, MatchStatsDraft>>({});
 
   const [turnieje, setTurnieje] = useState<TournamentData[]>(() => {
     const teraz = new Date().toISOString();
@@ -241,6 +260,7 @@ function App() {
           name: 'Nowy turniej',
           participantCount: 2,
           playoffTeamCount: 2,
+          detailedStatsEnabled: false,
           status: 'setup',
           createdAt: teraz,
           updatedAt: teraz,
@@ -250,6 +270,7 @@ function App() {
         rounds: [],
         matches: [],
         goals: [],
+        matchStats: [],
         playoffSeeds: [],
         standingsHistory: [],
       },
@@ -327,6 +348,151 @@ function App() {
     );
   }
 
+  function utworzSzkicStatystykMeczu(mecz: Match): MatchStatsDraft {
+    const zapisaneStatystyki = (aktywneDane.matchStats ?? []).find(
+      (statystyki) => statystyki.matchId === mecz.id
+    );
+    const zapisaneGole = aktywneDane.goals.filter((gol) => gol.matchId === mecz.id);
+    const liczbaGoli = (mecz.homeScore ?? 0) + (mecz.awayScore ?? 0);
+
+    return {
+      manOfTheMatchPlayerId: zapisaneStatystyki?.manOfTheMatchPlayerId ?? '',
+      homeCleanSheetGoalkeeperPlayerId:
+        zapisaneStatystyki?.homeCleanSheetGoalkeeperPlayerId ?? '',
+      awayCleanSheetGoalkeeperPlayerId:
+        zapisaneStatystyki?.awayCleanSheetGoalkeeperPlayerId ?? '',
+      goals: Array.from({ length: liczbaGoli }, (_, index) => {
+        const gol = zapisaneGole[index];
+        const samoboj = gol?.isOwnGoal ?? (gol ? gol.playerId === null : false);
+        return {
+          teamId: gol?.teamId ?? '',
+          playerId: samoboj ? '' : gol?.playerId ?? '',
+          isOwnGoal: samoboj,
+          assistPlayerId: samoboj ? '' : gol?.assistPlayerId ?? '',
+        };
+      }),
+    };
+  }
+
+  function pobierzSzkicStatystykMeczu(mecz: Match): MatchStatsDraft {
+    return szczegolyEdycji[mecz.id] ?? utworzSzkicStatystykMeczu(mecz);
+  }
+
+  function zmienSzkicStatystykMeczu(
+    mecz: Match,
+    aktualizacja: (szkic: MatchStatsDraft) => MatchStatsDraft
+  ) {
+    setSzczegolyEdycji((poprzednie) => ({
+      ...poprzednie,
+      [mecz.id]: aktualizacja(
+        poprzednie[mecz.id] ?? utworzSzkicStatystykMeczu(mecz)
+      ),
+    }));
+  }
+
+  function czySzkicStatystykJestPoprawny(mecz: Match, szkic: MatchStatsDraft) {
+    if (mecz.homeScore === null || mecz.awayScore === null) return false;
+
+    const zawodnicyGospodarzy = aktywneDane.players.filter(
+      (zawodnik) => zawodnik.teamId === mecz.homeTeamId
+    );
+    const zawodnicyGosci = aktywneDane.players.filter(
+      (zawodnik) => zawodnik.teamId === mecz.awayTeamId
+    );
+    const wszyscyZawodnicyMeczu = [...zawodnicyGospodarzy, ...zawodnicyGosci];
+    const zawodnicyPoDruzynie = new Map([
+      [mecz.homeTeamId, zawodnicyGospodarzy],
+      [mecz.awayTeamId, zawodnicyGosci],
+    ]);
+
+    if (!wszyscyZawodnicyMeczu.some(
+      (zawodnik) => zawodnik.id === szkic.manOfTheMatchPlayerId
+    )) return false;
+
+    if (szkic.goals.length !== mecz.homeScore + mecz.awayScore) return false;
+    if (szkic.goals.filter((gol) => gol.teamId === mecz.homeTeamId).length !== mecz.homeScore) return false;
+    if (szkic.goals.filter((gol) => gol.teamId === mecz.awayTeamId).length !== mecz.awayScore) return false;
+
+    for (const gol of szkic.goals) {
+      const zawodnicyStrzelajacejDruzyny = zawodnicyPoDruzynie.get(gol.teamId);
+      if (!zawodnicyStrzelajacejDruzyny) return false;
+
+      if (gol.isOwnGoal) {
+        if (gol.playerId || gol.assistPlayerId) return false;
+      } else {
+        if (!zawodnicyStrzelajacejDruzyny.some(
+          (zawodnik) => zawodnik.id === gol.playerId
+        )) return false;
+
+        if (gol.assistPlayerId && !zawodnicyStrzelajacejDruzyny.some(
+          (zawodnik) => zawodnik.id === gol.assistPlayerId && zawodnik.id !== gol.playerId
+        )) return false;
+      }
+    }
+
+    // Gospodarze mają czyste konto, gdy goście strzelili 0; analogicznie dla gości.
+    if (mecz.awayScore === 0 && !zawodnicyGospodarzy.some(
+      (zawodnik) => zawodnik.id === szkic.homeCleanSheetGoalkeeperPlayerId
+    )) return false;
+    if (mecz.homeScore === 0 && !zawodnicyGosci.some(
+      (zawodnik) => zawodnik.id === szkic.awayCleanSheetGoalkeeperPlayerId
+    )) return false;
+
+    return true;
+  }
+
+  function czySzczegolyEdycjiSaNiezapisane(mecz: Match) {
+    const szkicEdycji = szczegolyEdycji[mecz.id];
+    if (!szkicEdycji) return false;
+
+    const zapisaneStatystyki = (aktywneDane.matchStats ?? []).find(
+      (statystyki) => statystyki.matchId === mecz.id
+    );
+    if (!zapisaneStatystyki) return true;
+
+    const zapisaneGole = aktywneDane.goals.filter((gol) => gol.matchId === mecz.id);
+    if (
+      zapisaneStatystyki.manOfTheMatchPlayerId !== szkicEdycji.manOfTheMatchPlayerId ||
+      (zapisaneStatystyki.homeCleanSheetGoalkeeperPlayerId ?? '') !== szkicEdycji.homeCleanSheetGoalkeeperPlayerId ||
+      (zapisaneStatystyki.awayCleanSheetGoalkeeperPlayerId ?? '') !== szkicEdycji.awayCleanSheetGoalkeeperPlayerId ||
+      zapisaneGole.length !== szkicEdycji.goals.length
+    ) return true;
+
+    return szkicEdycji.goals.some((gol, index) => {
+      const zapisanyGol = zapisaneGole[index];
+      return !zapisanyGol ||
+        zapisanyGol.teamId !== gol.teamId ||
+        zapisanyGol.playerId !== (gol.isOwnGoal ? null : gol.playerId) ||
+        (zapisanyGol.assistPlayerId ?? '') !== (gol.isOwnGoal ? '' : gol.assistPlayerId) ||
+        (zapisanyGol.isOwnGoal ?? zapisanyGol.playerId === null) !== gol.isOwnGoal;
+    });
+  }
+
+  function czyZapisaneStatystykiMeczuSaKompletne(mecz: Match) {
+    if (!turniej.detailedStatsEnabled) return true;
+    if (czySzczegolyEdycjiSaNiezapisane(mecz)) return false;
+    const szkicZapisany = (aktywneDane.matchStats ?? []).find(
+      (statystyki) => statystyki.matchId === mecz.id
+    );
+    if (!szkicZapisany) return false;
+
+    const zapisaneGole = aktywneDane.goals.filter((gol) => gol.matchId === mecz.id);
+    const szkic: MatchStatsDraft = {
+      manOfTheMatchPlayerId: szkicZapisany.manOfTheMatchPlayerId,
+      homeCleanSheetGoalkeeperPlayerId:
+        szkicZapisany.homeCleanSheetGoalkeeperPlayerId ?? '',
+      awayCleanSheetGoalkeeperPlayerId:
+        szkicZapisany.awayCleanSheetGoalkeeperPlayerId ?? '',
+      goals: zapisaneGole.map((gol) => ({
+        teamId: gol.teamId,
+        playerId: gol.playerId ?? '',
+        isOwnGoal: gol.isOwnGoal ?? gol.playerId === null,
+        assistPlayerId: gol.assistPlayerId ?? '',
+      })),
+    };
+    return czySzkicStatystykJestPoprawny(mecz, szkic);
+  }
+
   const czyAktywnaRundaPlayoff = aktywnaKolejka?.phase === 'playoff';
 
   const moznaZamknacAktywnaKolejke = Boolean(
@@ -338,7 +504,8 @@ function App() {
       (mecz) =>
         mecz.status === 'completed' &&
         mecz.homeScore !== null &&
-        mecz.awayScore !== null
+        mecz.awayScore !== null &&
+        czyZapisaneStatystykiMeczuSaKompletne(mecz)
     )
   );
 
@@ -350,7 +517,8 @@ function App() {
     meczeAktywnejKolejki.every(
       (mecz) =>
         mecz.status === 'completed' &&
-        getPlayoffWinnerTeamId(mecz) !== null
+        getPlayoffWinnerTeamId(mecz) !== null &&
+        czyZapisaneStatystykiMeczuSaKompletne(mecz)
     )
   );
 
@@ -440,6 +608,53 @@ function App() {
     }));
   }
 
+  function dodajZawodnika(teamId: string) {
+    if (!turniej.detailedStatsEnabled) return;
+    const imie = (nowiZawodnicy[teamId] ?? '').trim();
+    if (!imie) return;
+    if (!druzyny.some((druzyna) => druzyna.id === teamId)) return;
+    if (aktywneDane.players.some(
+      (zawodnik) => zawodnik.teamId === teamId && zawodnik.name.toLowerCase() === imie.toLowerCase()
+    )) return;
+
+    const nowyZawodnik: Player = {
+      id: crypto.randomUUID(),
+      teamId,
+      name: imie,
+    };
+    aktualizujAktywnyTurniej((dane) => ({
+      ...dane,
+      players: [...dane.players, nowyZawodnik],
+      tournament: { ...dane.tournament, updatedAt: new Date().toISOString() },
+    }));
+    setNowiZawodnicy((poprzednie) => ({ ...poprzednie, [teamId]: '' }));
+  }
+
+  function czyZawodnikJestUzyty(zawodnikId: string) {
+    return aktywneDane.goals.some(
+      (gol) => gol.playerId === zawodnikId || gol.assistPlayerId === zawodnikId
+    ) || (aktywneDane.matchStats ?? []).some(
+      (statystyki) =>
+        statystyki.manOfTheMatchPlayerId === zawodnikId ||
+        statystyki.homeCleanSheetGoalkeeperPlayerId === zawodnikId ||
+        statystyki.awayCleanSheetGoalkeeperPlayerId === zawodnikId
+    ) || Object.values(szczegolyEdycji).some((szkic) =>
+      szkic.manOfTheMatchPlayerId === zawodnikId ||
+      szkic.homeCleanSheetGoalkeeperPlayerId === zawodnikId ||
+      szkic.awayCleanSheetGoalkeeperPlayerId === zawodnikId ||
+      szkic.goals.some((gol) => gol.playerId === zawodnikId || gol.assistPlayerId === zawodnikId)
+    );
+  }
+
+  function usunZawodnika(zawodnikId: string) {
+    if (czyZawodnikJestUzyty(zawodnikId)) return;
+    aktualizujAktywnyTurniej((dane) => ({
+      ...dane,
+      players: dane.players.filter((zawodnik) => zawodnik.id !== zawodnikId),
+      tournament: { ...dane.tournament, updatedAt: new Date().toISOString() },
+    }));
+  }
+
   function setMecze(
     aktualizator: Match[] | ((poprzednie: Match[]) => Match[])
   ) {
@@ -478,6 +693,7 @@ function App() {
         name: nowaNazwa,
         participantCount: liczbaDruzynNowegoTurnieju,
         playoffTeamCount: playoffNowegoTurnieju,
+        detailedStatsEnabled: false,
         status: 'setup',
         createdAt: teraz,
         updatedAt: teraz,
@@ -487,6 +703,7 @@ function App() {
       rounds: [],
       matches: [],
       goals: [],
+      matchStats: [],
       playoffSeeds: [],
       standingsHistory: [],
     };
@@ -500,12 +717,15 @@ function App() {
     setGosc('');
     setGoleGospodarzy('');
     setGoleGosci('');
+    setSzczegolyEdycji({});
+    setNowiZawodnicy({});
   }
 
   function wybierzTurniej(id: string) {
     setSelectedTournamentId(id);
     setSelectedRoundId('');
     setWynikiEdycji({});
+    setSzczegolyEdycji({});
     setNazwa('');
     setGospodarz('');
     setGosc('');
@@ -660,6 +880,10 @@ function App() {
     if (rundy.length > 0) return;
 
     setDruzyny(druzyny.filter((d) => d.id !== druzynaId));
+    aktualizujAktywnyTurniej((dane) => ({
+      ...dane,
+      players: dane.players.filter((zawodnik) => zawodnik.teamId !== druzynaId),
+    }));
   
     setMecze(
       mecze.filter(
@@ -813,9 +1037,74 @@ function App() {
       )
     );
 
+    const zmienilSieWynik =
+      mecz.homeScore !== wynikGospodarzy || mecz.awayScore !== wynikGosci;
+
+    if (zmienilSieWynik && turniej.detailedStatsEnabled) {
+      aktualizujAktywnyTurniej((dane) => ({
+        ...dane,
+        goals: dane.goals.filter((gol) => gol.matchId !== meczId),
+        matchStats: (dane.matchStats ?? []).filter((statystyki) => statystyki.matchId !== meczId),
+      }));
+      setSzczegolyEdycji((poprzednie) => {
+        const nowe = { ...poprzednie };
+        delete nowe[meczId];
+        return nowe;
+      });
+    }
+
     setTurniej((aktualnyTurniej) => ({
       ...aktualnyTurniej,
       updatedAt: new Date().toISOString(),
+    }));
+  }
+
+  function zapiszStatystykiMeczu(meczId: string) {
+    if (!aktywnaKolejka || aktywnaKolejka.status !== 'open') return;
+    if (!turniej.detailedStatsEnabled) return;
+
+    const mecz = mecze.find(
+      (pozycja) => pozycja.id === meczId && pozycja.roundId === aktywnaKolejka.id
+    );
+    if (!mecz || mecz.status !== 'completed') return;
+
+    const szkic = pobierzSzkicStatystykMeczu(mecz);
+    if (!czySzkicStatystykJestPoprawny(mecz, szkic)) return;
+
+    const poprzedniZapis = (aktywneDane.matchStats ?? []).find(
+      (statystyki) => statystyki.matchId === meczId
+    );
+    const zapisaneGoleMeczu = aktywneDane.goals.filter((gol) => gol.matchId === meczId);
+    const noweZdarzeniaGoli: GoalEvent[] = szkic.goals.map((gol, index) => ({
+      id: zapisaneGoleMeczu[index]?.id ?? crypto.randomUUID(),
+      matchId: meczId,
+      teamId: gol.teamId,
+      playerId: gol.isOwnGoal ? null : gol.playerId,
+      assistPlayerId: gol.isOwnGoal || !gol.assistPlayerId ? null : gol.assistPlayerId,
+      isOwnGoal: gol.isOwnGoal,
+      minute: null,
+    }));
+    const nowyZapisStatystyk: MatchDetailedStats = {
+      id: poprzedniZapis?.id ?? crypto.randomUUID(),
+      matchId: meczId,
+      manOfTheMatchPlayerId: szkic.manOfTheMatchPlayerId,
+      homeCleanSheetGoalkeeperPlayerId:
+        mecz.awayScore === 0 ? szkic.homeCleanSheetGoalkeeperPlayerId : null,
+      awayCleanSheetGoalkeeperPlayerId:
+        mecz.homeScore === 0 ? szkic.awayCleanSheetGoalkeeperPlayerId : null,
+    };
+
+    aktualizujAktywnyTurniej((dane) => ({
+      ...dane,
+      goals: [
+        ...dane.goals.filter((gol) => gol.matchId !== meczId),
+        ...noweZdarzeniaGoli,
+      ],
+      matchStats: [
+        ...(dane.matchStats ?? []).filter((statystyki) => statystyki.matchId !== meczId),
+        nowyZapisStatystyk,
+      ],
+      tournament: { ...dane.tournament, updatedAt: new Date().toISOString() },
     }));
   }
 
@@ -919,21 +1208,20 @@ function App() {
     }
 
     function procentWygranychPrzeciwnikow(teamId: string) {
-      const przeciwnicy = [
-        ...new Set(
-          meczeGrupowe
-            .filter(
-              (m) =>
-                m.status === 'completed' &&
-                m.homeScore !== null &&
-                m.awayScore !== null &&
-                (m.homeTeamId === teamId || m.awayTeamId === teamId)
-            )
-            .map((m) =>
-              m.homeTeamId === teamId ? m.awayTeamId : m.homeTeamId
-            )
-        ),
-      ];
+      // Każde spotkanie z przeciwnikiem jest osobnym elementem terminarza.
+      // Jeśli drużyny spotkały się więcej niż raz, przeciwnik jest ważony tyle razy,
+      // ile rozegrały ze sobą meczów (zgodnie z typową definicją OWP).
+      const przeciwnicy = meczeGrupowe
+        .filter(
+          (m) =>
+            m.status === 'completed' &&
+            m.homeScore !== null &&
+            m.awayScore !== null &&
+            (m.homeTeamId === teamId || m.awayTeamId === teamId)
+        )
+        .map((m) =>
+          m.homeTeamId === teamId ? m.awayTeamId : m.homeTeamId
+        );
     
       if (przeciwnicy.length === 0) return 0;
     
@@ -1294,6 +1582,28 @@ function App() {
         </strong>
       </p>
 
+      {turniej.status === 'setup' && rundy.length === 0 ? (
+        <p>
+          <label>
+            <input
+              type="checkbox"
+              checked={turniej.detailedStatsEnabled ?? false}
+              onChange={(e) => setTurniej((aktualnyTurniej) => ({
+                ...aktualnyTurniej,
+                detailedStatsEnabled: e.target.checked,
+                updatedAt: new Date().toISOString(),
+              }))}
+            />{' '}
+            Zapisuj szczegółowe statystyki (strzelcy, asysty, czyste konta, Man of the Match)
+          </label>
+        </p>
+      ) : (
+        <p>
+          Szczegółowe statystyki: <strong>{turniej.detailedStatsEnabled ? 'włączone' : 'wyłączone'}</strong>.
+          {' '}Ustawienie jest zablokowane po rozpoczęciu fazy grupowej.
+        </p>
+      )}
+
       <hr />
       <h2>Drużyny</h2>
       <p>
@@ -1328,6 +1638,50 @@ function App() {
           Skład drużyn jest zablokowany od momentu utworzenia pierwszej kolejki,
           aby nie zmieniać wyników i zapisanych tabel historycznych.
         </p>
+      )}
+
+      {turniej.detailedStatsEnabled && (
+        <section>
+          <h3>Zawodnicy drużyn</h3>
+          <p>Dodaj zawodników, aby można było przypisywać im gole, asysty, czyste konta i Man of the Match.</p>
+          {druzyny.map((druzyna) => (
+            <div key={druzyna.id}>
+              <strong>{druzyna.name}</strong>
+              <div>
+                <input
+                  value={nowiZawodnicy[druzyna.id] ?? ''}
+                  onChange={(e) => setNowiZawodnicy((poprzednie) => ({
+                    ...poprzednie,
+                    [druzyna.id]: e.target.value,
+                  }))}
+                  placeholder="Imię i nazwisko zawodnika"
+                />{' '}
+                <button
+                  onClick={() => dodajZawodnika(druzyna.id)}
+                  disabled={!(nowiZawodnicy[druzyna.id] ?? '').trim()}
+                >
+                  Dodaj zawodnika
+                </button>
+              </div>
+              <ul>
+                {aktywneDane.players
+                  .filter((zawodnik) => zawodnik.teamId === druzyna.id)
+                  .map((zawodnik) => (
+                    <li key={zawodnik.id}>
+                      {zawodnik.name}{' '}
+                      <button
+                        onClick={() => usunZawodnika(zawodnik.id)}
+                        disabled={czyZawodnikJestUzyty(zawodnik.id)}
+                      >
+                        Usuń
+                      </button>
+                      {czyZawodnikJestUzyty(zawodnik.id) && ' (zawodnik ma już zapisane statystyki)'}
+                    </li>
+                  ))}
+              </ul>
+            </div>
+          ))}
+        </section>
       )}
       <hr />
       <hr />
@@ -1633,7 +1987,7 @@ function App() {
           {!moznaZamknacAktywnaKolejke && (
             <p>
               Aby zamknąć kolejkę, dodaj co najmniej jeden mecz i uzupełnij
-              wyniki wszystkich meczów.
+              wyniki wszystkich meczów. {turniej.detailedStatsEnabled && 'Dodatkowo zapisz komplet szczegółowych statystyk każdego meczu.'}
             </p>
           )}
         </div>
@@ -1651,7 +2005,7 @@ function App() {
           </button>
           {!moznaZamknacAktywnaRundePlayoff && (
             <p>
-              Uzupełnij wyniki wszystkich meczów. Przy remisie wybierz drużynę, która awansuje po dogrywce lub rzutach karnych.
+              Uzupełnij wyniki wszystkich meczów. Przy remisie wybierz drużynę, która awansuje po dogrywce lub rzutach karnych. {turniej.detailedStatsEnabled && 'Zapisz również komplet statystyk każdego meczu.'}
             </p>
           )}
         </div>
@@ -1787,6 +2141,29 @@ function App() {
             Number(wynikMeczu.karneGospodarze) !== Number(wynikMeczu.karneGoscie);
           const moznaZapisacWynik =
             poprawnyWynikMeczu && (!czyRemisPlayoff || poprawnyWynikKarnych);
+          const szkicStatystyk =
+            turniej.detailedStatsEnabled && mecz.status === 'completed'
+              ? pobierzSzkicStatystykMeczu(mecz)
+              : null;
+          const statystykiMeczuZapisane = (aktywneDane.matchStats ?? []).some(
+            (statystyki) => statystyki.matchId === mecz.id
+          );
+          const statystykiMeczuZmodyfikowane = czySzczegolyEdycjiSaNiezapisane(mecz);
+          const moznaZapisacStatystyki = Boolean(
+            szkicStatystyk &&
+            aktywnaKolejka?.status === 'open' &&
+            czySzkicStatystykJestPoprawny(mecz, szkicStatystyk)
+          );
+          const zawodnicyGospodarzyMeczu = aktywneDane.players.filter(
+            (zawodnik) => zawodnik.teamId === mecz.homeTeamId
+          );
+          const zawodnicyGosciMeczu = aktywneDane.players.filter(
+            (zawodnik) => zawodnik.teamId === mecz.awayTeamId
+          );
+          const zawodnicyObuDruzynMeczu = [
+            ...zawodnicyGospodarzyMeczu,
+            ...zawodnicyGosciMeczu,
+          ];
 
           return (
             <li key={mecz.id}>
@@ -1848,6 +2225,176 @@ function App() {
               </button>
               {' '}
               <span>{mecz.status === 'completed' ? 'wynik zapisany' : 'oczekuje na wynik'}</span>
+
+              {turniej.detailedStatsEnabled && mecz.status === 'completed' && szkicStatystyk && (
+                <section>
+                  <h4>Statystyki meczu</h4>
+                  {zawodnicyObuDruzynMeczu.length === 0 && (
+                    <p role="alert">Najpierw dodaj zawodników do obu drużyn w sekcji „Zawodnicy drużyn”.</p>
+                  )}
+
+                  <p>
+                    <label>
+                      Man of the Match (obowiązkowe):{' '}
+                      <select
+                        value={szkicStatystyk.manOfTheMatchPlayerId}
+                        onChange={(e) => zmienSzkicStatystykMeczu(mecz, (szkic) => ({
+                          ...szkic,
+                          manOfTheMatchPlayerId: e.target.value,
+                        }))}
+                        disabled={aktywnaKolejka?.status !== 'open'}
+                      >
+                        <option value="">Wybierz zawodnika</option>
+                        {zawodnicyObuDruzynMeczu.map((zawodnik) => (
+                          <option key={zawodnik.id} value={zawodnik.id}>
+                            {zawodnik.name} ({druzyny.find((druzyna) => druzyna.id === zawodnik.teamId)?.name})
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </p>
+
+                  {mecz.awayScore === 0 && (
+                    <p>
+                      <label>
+                        Bramkarz gospodarzy – czyste konto (obowiązkowe):{' '}
+                        <select
+                          value={szkicStatystyk.homeCleanSheetGoalkeeperPlayerId}
+                          onChange={(e) => zmienSzkicStatystykMeczu(mecz, (szkic) => ({
+                            ...szkic,
+                            homeCleanSheetGoalkeeperPlayerId: e.target.value,
+                          }))}
+                          disabled={aktywnaKolejka?.status !== 'open'}
+                        >
+                          <option value="">Wybierz bramkarza</option>
+                          {zawodnicyGospodarzyMeczu.map((zawodnik) => (
+                            <option key={zawodnik.id} value={zawodnik.id}>{zawodnik.name}</option>
+                          ))}
+                        </select>
+                      </label>
+                    </p>
+                  )}
+
+                  {mecz.homeScore === 0 && (
+                    <p>
+                      <label>
+                        Bramkarz gości – czyste konto (obowiązkowe):{' '}
+                        <select
+                          value={szkicStatystyk.awayCleanSheetGoalkeeperPlayerId}
+                          onChange={(e) => zmienSzkicStatystykMeczu(mecz, (szkic) => ({
+                            ...szkic,
+                            awayCleanSheetGoalkeeperPlayerId: e.target.value,
+                          }))}
+                          disabled={aktywnaKolejka?.status !== 'open'}
+                        >
+                          <option value="">Wybierz bramkarza</option>
+                          {zawodnicyGosciMeczu.map((zawodnik) => (
+                            <option key={zawodnik.id} value={zawodnik.id}>{zawodnik.name}</option>
+                          ))}
+                        </select>
+                      </label>
+                    </p>
+                  )}
+
+                  <h5>Strzelcy i asysty</h5>
+                  <p>
+                    Wpisz dokładnie {mecz.homeScore! + mecz.awayScore!} zdarzeń bramkowych. Wybierz drużynę, której zaliczono gola; przy golu samobójczym zaznacz tę opcję i nie wybieraj strzelca.
+                  </p>
+                  {szkicStatystyk.goals.map((gol, index) => {
+                    const zawodnicyStrzelajacejDruzyny = gol.teamId === mecz.homeTeamId
+                      ? zawodnicyGospodarzyMeczu
+                      : gol.teamId === mecz.awayTeamId
+                        ? zawodnicyGosciMeczu
+                        : [];
+                    return (
+                      <div key={`${mecz.id}-gol-${index}`}>
+                        <strong>Gol {index + 1}:</strong>{' '}
+                        <select
+                          value={gol.teamId}
+                          onChange={(e) => zmienSzkicStatystykMeczu(mecz, (szkic) => ({
+                            ...szkic,
+                            goals: szkic.goals.map((pozycja, pozycjaIndex) => pozycjaIndex === index
+                              ? { ...pozycja, teamId: e.target.value, playerId: '', isOwnGoal: false, assistPlayerId: '' }
+                              : pozycja),
+                          }))}
+                          disabled={aktywnaKolejka?.status !== 'open'}
+                        >
+                          <option value="">Której drużynie zaliczono gola?</option>
+                          <option value={mecz.homeTeamId}>{druzyny.find((druzyna) => druzyna.id === mecz.homeTeamId)?.name}</option>
+                          <option value={mecz.awayTeamId}>{druzyny.find((druzyna) => druzyna.id === mecz.awayTeamId)?.name}</option>
+                        </select>{' '}
+                        {!gol.isOwnGoal && (
+                          <select
+                            value={gol.playerId}
+                            onChange={(e) => zmienSzkicStatystykMeczu(mecz, (szkic) => ({
+                              ...szkic,
+                              goals: szkic.goals.map((pozycja, pozycjaIndex) => pozycjaIndex === index
+                                ? { ...pozycja, playerId: e.target.value, assistPlayerId: pozycja.assistPlayerId === e.target.value ? '' : pozycja.assistPlayerId }
+                                : pozycja),
+                            }))}
+                            disabled={aktywnaKolejka?.status !== 'open' || !gol.teamId}
+                          >
+                            <option value="">Wybierz strzelca</option>
+                            {zawodnicyStrzelajacejDruzyny.map((zawodnik) => (
+                              <option key={zawodnik.id} value={zawodnik.id}>{zawodnik.name}</option>
+                            ))}
+                          </select>
+                        )}
+                        <label>
+                          <input
+                            type="checkbox"
+                            checked={gol.isOwnGoal}
+                            onChange={(e) => zmienSzkicStatystykMeczu(mecz, (szkic) => ({
+                              ...szkic,
+                              goals: szkic.goals.map((pozycja, pozycjaIndex) => pozycjaIndex === index
+                                ? { ...pozycja, isOwnGoal: e.target.checked, playerId: '', assistPlayerId: '' }
+                                : pozycja),
+                            }))}
+                            disabled={aktywnaKolejka?.status !== 'open'}
+                          />{' '}
+                          Gol samobójczy
+                        </label>{' '}
+                        {!gol.isOwnGoal && (
+                          <select
+                            value={gol.assistPlayerId}
+                            onChange={(e) => zmienSzkicStatystykMeczu(mecz, (szkic) => ({
+                              ...szkic,
+                              goals: szkic.goals.map((pozycja, pozycjaIndex) => pozycjaIndex === index
+                                ? { ...pozycja, assistPlayerId: e.target.value }
+                                : pozycja),
+                            }))}
+                            disabled={aktywnaKolejka?.status !== 'open' || !gol.teamId || !gol.playerId}
+                          >
+                            <option value="">Bez asysty</option>
+                            {zawodnicyStrzelajacejDruzyny
+                              .filter((zawodnik) => zawodnik.id !== gol.playerId)
+                              .map((zawodnik) => (
+                                <option key={zawodnik.id} value={zawodnik.id}>{zawodnik.name}</option>
+                              ))}
+                          </select>
+                        )}
+                      </div>
+                    );
+                  })}
+
+                  <p>
+                    <button
+                      onClick={() => zapiszStatystykiMeczu(mecz.id)}
+                      disabled={!moznaZapisacStatystyki}
+                    >
+                      Zapisz statystyki meczu
+                    </button>{' '}
+                    {statystykiMeczuZmodyfikowane
+                      ? 'Masz niezapisane zmiany statystyk'
+                      : statystykiMeczuZapisane
+                        ? 'Statystyki zapisane'
+                        : 'Statystyki nie zostały jeszcze zapisane'}
+                  </p>
+                  {!moznaZapisacStatystyki && aktywnaKolejka?.status === 'open' && (
+                    <p>Uzupełnij Man of the Match, bramkarza przy każdym czystym koncie oraz wszystkie gole zgodnie z wynikiem. Asysta jest opcjonalna.</p>
+                  )}
+                </section>
+              )}
             </li>
           );
         })}
@@ -1950,6 +2497,67 @@ function App() {
             </table>
           </section>
         ))}
+      {turniej.detailedStatsEnabled && (
+        <section>
+          <h2>Statystyki indywidualne</h2>
+          {aktywneDane.players.length === 0 ? (
+            <p>Nie dodano jeszcze zawodników.</p>
+          ) : (
+            <table>
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Zawodnik</th>
+                  <th>Drużyna</th>
+                  <th>Gole</th>
+                  <th>Asysty</th>
+                  <th>Czyste konta</th>
+                  <th>Man of the Match</th>
+                </tr>
+              </thead>
+              <tbody>
+                {aktywneDane.players
+                  .map((zawodnik) => {
+                    const gole = aktywneDane.goals.filter(
+                      (gol) => gol.playerId === zawodnik.id && !gol.isOwnGoal
+                    ).length;
+                    const asysty = aktywneDane.goals.filter(
+                      (gol) => gol.assistPlayerId === zawodnik.id
+                    ).length;
+                    const czysteKonta = (aktywneDane.matchStats ?? []).filter(
+                      (statystyki) =>
+                        statystyki.homeCleanSheetGoalkeeperPlayerId === zawodnik.id ||
+                        statystyki.awayCleanSheetGoalkeeperPlayerId === zawodnik.id
+                    ).length;
+                    const manOfTheMatch = (aktywneDane.matchStats ?? []).filter(
+                      (statystyki) => statystyki.manOfTheMatchPlayerId === zawodnik.id
+                    ).length;
+                    return { zawodnik, gole, asysty, czysteKonta, manOfTheMatch };
+                  })
+                  .sort((a, b) =>
+                    b.gole - a.gole ||
+                    b.asysty - a.asysty ||
+                    b.czysteKonta - a.czysteKonta ||
+                    b.manOfTheMatch - a.manOfTheMatch ||
+                    a.zawodnik.name.localeCompare(b.zawodnik.name)
+                  )
+                  .map((statystyki, index) => (
+                    <tr key={statystyki.zawodnik.id}>
+                      <td>{index + 1}</td>
+                      <td>{statystyki.zawodnik.name}</td>
+                      <td>{druzyny.find((druzyna) => druzyna.id === statystyki.zawodnik.teamId)?.name}</td>
+                      <td>{statystyki.gole}</td>
+                      <td>{statystyki.asysty}</td>
+                      <td>{statystyki.czysteKonta}</td>
+                      <td>{statystyki.manOfTheMatch}</td>
+                    </tr>
+                  ))}
+              </tbody>
+            </table>
+          )}
+          <p>Gole samobójcze są zapisywane jako zdarzenia meczowe, ale nie są przypisywane żadnemu zawodnikowi. Nie są doliczane do indywidualnej liczby goli.</p>
+        </section>
+      )}
     </main>
   );
 }
